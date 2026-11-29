@@ -82,6 +82,7 @@ func try_use() -> bool:
 		car.park()
 		player.exit_vehicle()
 		world.camera_rig.target_zoom = _zoom_before
+		world.camera_rig.look_offset = Vector3.ZERO
 		return true
 	if inside:
 		leave()

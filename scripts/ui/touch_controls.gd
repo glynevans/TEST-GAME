@@ -58,6 +58,12 @@ func _buttons() -> Dictionary:
 	}
 	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
 		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
+	if _world and _world.player and _world.player.vehicle:
+		buttons["handbrake"] = [Vector2(s.x - 480, s.y - 170), 58.0]
+		buttons["boost"] = [Vector2(s.x - 480, s.y - 330), 42.0]
+		buttons.erase("fire")
+		buttons.erase("weapon")
+		buttons.erase("crouch")
 	var sc: Scanner = _world.scanner if _world else null
 	var inside_now: bool = _world != null and _world.inside != null and _world.inside.inside != null
 	if inside_now:
@@ -106,6 +112,8 @@ func _touch_down(index: int, pos: Vector2) -> void:
 			_fire_dragged = false
 		elif id == "weapon":
 			_wpn_down = Time.get_ticks_msec()
+		elif id in ["handbrake", "boost"]:
+			Input.action_press(id)
 		else:
 			_fire(id)
 	elif pos.x < _size().x * 0.45 and _stick_index == -1:
@@ -130,6 +138,8 @@ func _touch_up(index: int) -> void:
 				if not _fire_dragged:
 					w.fire()     # a tap: auto-aim shot
 				w.set_aim_stick(Vector2.ZERO)
+			if id in ["handbrake", "boost"]:
+				Input.action_release(id)
 			if id == "weapon" and _world:
 				var wc: WeaponController = _world.player.weapons
 				if wc.wheel_open:
@@ -290,6 +300,10 @@ func _on_draw() -> void:
 				text = "WPN"
 			"crouch":
 				text = "COVER" if _world and _world.player.in_cover else "CROUCH"
+			"handbrake":
+				text = "BRAKE"
+			"boost":
+				text = "BOOST"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)

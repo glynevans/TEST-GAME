@@ -267,6 +267,7 @@ func take(player: Node3D) -> String:
 		session.add_heat(1.2 if loud else 0.3)
 		session.add_chaos(10 if loud else 2)
 	speed = 0.0
+	vel = Vector3.ZERO
 	mode = Mode.PLAYER
 	_set_hazards(false)
 	agent.unassign_lane()
@@ -350,41 +351,89 @@ func _physics_process(delta: float) -> void:
 		_face_along_lane()
 
 
-## Arcade handling for the player: W/S throttle and brake/reverse, A/D steer.
+## Player handling (Stage 3E): W/S throttle, brake and reverse; A/D steer;
+## Space handbrake (skids, handbrake turns); Shift boost. Velocity is a real
+## vector: sideways sliding is bled off by grip, so cars drift a little in
+## fast corners and a lot on the handbrake. Walls make you slide along them.
 func _drive_player(delta: float) -> void:
+	var st := stats()
 	var throttle := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 	var steer := Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
+	var handbrake := Input.is_action_pressed("handbrake")
+	_update_boost(delta, Input.is_action_pressed("boost") and throttle > 0.0)
+	var fwd := forward()
+	var right := global_basis.x
+	var v_f := vel.dot(fwd)
+	var v_s := vel.dot(right)
+	var top: float = st.top_speed * (st.boost if boosting() else 1.0)
+	if damage and damage.fraction() < 0.4:
+		top *= 0.7
+	if _offroad:
+		top *= 0.6
+	var accel: float = st.accel * (1.5 if boosting() else 1.0)
 	if throttle > 0.0:
-		speed = minf(TOP_SPEED, speed + (14.0 if speed >= 0.0 else 24.0) * throttle * delta)
+		v_f = v_f + st.brake * throttle * delta if v_f < -0.5 else minf(top, v_f + accel * throttle * delta)
+		if v_f > top:
+			v_f = move_toward(v_f, top, st.brake * delta)
 	elif throttle < 0.0:
-		speed = maxf(-REVERSE_SPEED, speed + (24.0 if speed > 0.0 else 8.0) * throttle * delta)
+		v_f = v_f + st.brake * throttle * delta if v_f > 0.5 else maxf(-st.reverse_speed, v_f + accel * 0.6 * throttle * delta)
 	else:
-		speed = move_toward(speed, 0.0, 6.0 * delta)
-	# Steering bites harder at speed, reverses when reversing.
-	var grip := clampf(absf(speed) / 6.0, 0.0, 1.0) * signf(speed)
-	rotate_y(steer * 2.2 * grip * delta)
+		v_f = move_toward(v_f, 0.0, 4.0 * delta)      # engine braking / rolling resistance
+	if handbrake:
+		v_f *= 1.0 - 0.3 * delta * 2.0
+	# Grip: bleed off sideways sliding (much less on the handbrake).
+	_grip_now = lerpf(_grip_now, st.drift_grip if handbrake else st.grip, 1.0 - exp(-(20.0 if handbrake else 3.3) * delta))
+	v_s = lerpf(v_s, 0.0, 1.0 - exp(-_grip_now * delta))
+	vel = fwd * v_f + right * v_s
+	# Steering: tighter at low speed, gentler at top speed, reversed in reverse.
+	var amount := clampf(absf(v_f) / 6.0, 0.0, 1.0) * lerpf(1.0, 0.55, clampf(absf(v_f) / st.top_speed, 0.0, 1.0))
+	var yaw_rate: float = steer * st.steer_rate * amount * signf(v_f) * (1.7 if handbrake else 1.0)
+	if damage and damage.fraction() < 0.4:
+		yaw_rate += 0.15 * signf(v_f)     # a wrecked car pulls to one side
+	rotate_y(yaw_rate * delta)
+	speed = v_f
+
 	_bumped = maxf(0.0, _bumped - delta)
-	var hit := move_and_collide(forward() * speed * delta)
+	var motion := vel * delta
+	var hit := move_and_collide(motion)
 	if hit:
+		var n := hit.get_normal()
+		n.y = 0.0
+		n = n.normalized() if n.length() > 0.1 else -fwd
+		var impact := -vel.dot(n)
 		var other := hit.get_collider()
-		if absf(speed) > 6.0 and _bumped <= 0.0:
+		if impact > 6.0 and _bumped <= 0.0:
 			_bumped = 0.6
 			var session := Session.of(self)
 			if session:
-				session.add_chaos(int(absf(speed)))
+				session.add_chaos(int(impact))
 			if other and other.has_method("set_mode") and other != self:
 				other.speed = 0.0
 				other.set_mode(Mode.STALLED, 6.0)
 			_puff_smoke()
-		speed *= -0.25
+			var world := get_tree().get_first_node_in_group("level")
+			if world:
+				world.camera_rig.shake(clampf(impact / 30.0, 0.1, 0.7))
+		if impact > 12.0:
+			vel *= 0.2                       # head-on: stop hard
+		else:
+			vel = (vel - n * vel.dot(n)) * 0.92   # glance: slide along the wall
+			move_and_collide(hit.get_remainder().slide(n))
+		speed = vel.dot(forward())
 	global_position.y = 0.05
+	_update_offroad()
+	_body_roll(yaw_rate, (v_f - _last_vf) / maxf(delta, 0.001), delta)
+	_last_vf = v_f
+	_skids(v_s, handbrake, delta)
+	_driving_camera(st)
+
 	# Street furniture goes flying.
 	if absf(speed) > 4.0:
 		var front := global_position + forward() * signf(speed) * length * 0.5
 		for prop in get_tree().get_nodes_in_group("street_props"):
 			if not prop.broken and prop.global_position.distance_to(front) < 1.6:
 				prop.dmg.take(999.0, "vehicle", global_position)
-				speed *= 0.85
+				vel *= 0.85
 	# People dive out of the way, or don't make it.
 	if absf(speed) > 5.0:
 		var nose := global_position + forward() * signf(speed) * length * 0.5
@@ -398,6 +447,148 @@ func _drive_player(delta: float) -> void:
 					session.add_chaos(8)
 			elif d < 6.0:
 				ped.panic_from(global_position, 8.0)
+
+
+## Handling numbers for this vehicle.
+func stats() -> Dictionary:
+	return VehicleStats.of(["car", "cab", "bus"][kind])
+
+
+# --- boost --------------------------------------------------------------------------
+
+const BOOST_TIME := 2.0
+const BOOST_RECHARGE := 6.0
+var _boost_left := 0.0
+var _boost_cooldown := 0.0
+var _boost_flame: CPUParticles3D
+
+
+func boosting() -> bool:
+	return _boost_left > 0.0
+
+
+## 0..1: how ready the boost is (for the HUD bar).
+func boost_charge() -> float:
+	if _boost_left > 0.0:
+		return _boost_left / BOOST_TIME
+	return 1.0 - _boost_cooldown / BOOST_RECHARGE
+
+
+func _update_boost(delta: float, wants: bool) -> void:
+	if _boost_left > 0.0:
+		_boost_left -= delta
+		if _boost_left <= 0.0:
+			_boost_cooldown = BOOST_RECHARGE
+	elif _boost_cooldown > 0.0:
+		_boost_cooldown -= delta
+	elif wants:
+		_boost_left = BOOST_TIME
+	if _boost_flame == null and boosting():
+		_boost_flame = Fx.plume(self, Vector3(0, 0.6, length * 0.5 + 0.3), true)
+	if _boost_flame:
+		_boost_flame.emitting = boosting()
+
+
+# --- feel: body roll, skids, kerbs, camera --------------------------------------------
+
+var vel := Vector3.ZERO
+var _grip_now := 7.0
+var _last_vf := 0.0
+var _offroad := false
+var _drift_time := 0.0
+var _skid_cooldown := 0.0
+
+
+## Visual only: lean the body into corners and pitch it under braking.
+func _body_roll(yaw_rate: float, accel: float, delta: float) -> void:
+	var body := get_node_or_null("Body") as Node3D
+	if body == null:
+		return
+	var roll := clampf(-yaw_rate * absf(speed) * 0.012, -0.1, 0.1)
+	var pitch := clampf(accel * 0.004, -0.07, 0.07)
+	var t := 1.0 - exp(-8.0 * delta)
+	body.rotation.z = lerpf(body.rotation.z, roll, t)
+	body.rotation.x = lerpf(body.rotation.x, pitch, t)
+
+
+## Kerbs and pavements: off the road surface you're slower, with a bump.
+var offroad_check := true    # tests switch this off to measure raw handling
+
+
+func _update_offroad() -> void:
+	if not offroad_check:
+		_offroad = false
+		return
+	var world := get_tree().get_first_node_in_group("level")
+	if world == null:
+		return
+	var was := _offroad
+	var side := _nearest_loop_offset(world)
+	_offroad = absf(side) > world.ROAD_HALF + 0.3
+	if _offroad != was and absf(speed) > 4.0:
+		vel *= 0.85
+		var body := get_node_or_null("Body") as Node3D
+		if body:
+			var tw := create_tween()
+			tw.tween_property(body, "position:y", 0.15, 0.06)
+			tw.tween_property(body, "position:y", 0.0, 0.12)
+		world.camera_rig.shake(0.15)
+
+
+## Signed distance from the road centreline (cheap local search).
+func _nearest_loop_offset(world: Node) -> float:
+	var best := 1e9
+	var best_side := 0.0
+	var s := _loop_s_hint - 8.0
+	while s < _loop_s_hint + 8.0:
+		var sample: Array = world.loop_sample(s)
+		var d: float = (sample[0] as Vector3).distance_to(global_position)
+		if d < best:
+			best = d
+			_loop_best = s
+			best_side = (global_position - sample[0]).dot(Vector3.UP.cross(sample[1]).normalized())
+		s += 1.0
+	if best > 12.0:
+		_loop_s_hint = _nearest_loop_s(world)
+		return best_side
+	_loop_s_hint = _loop_best
+	return best_side
+
+var _loop_s_hint := 0.0
+var _loop_best := 0.0
+
+
+## Skid marks while sliding, and chaos points for a long drift.
+func _skids(v_s: float, handbrake: bool, delta: float) -> void:
+	var sliding := absf(v_s) > 2.5 or (handbrake and absf(speed) > 5.0)
+	if sliding:
+		_drift_time += delta
+		_skid_cooldown -= delta
+		if _skid_cooldown <= 0.0:
+			_skid_cooldown = 0.05
+			var marks := SkidMarks.of(get_tree())
+			if marks:
+				for x in [-0.8, 0.8]:
+					marks.drop(global_transform * Vector3(x, 0, length * 0.33), rotation.y)
+	elif _drift_time > 0.0:
+		if _drift_time > 1.5:
+			var session := Session.of(self)
+			if session:
+				var pts := int(_drift_time * 5.0)
+				session.add_chaos(pts)
+				session.say("DRIFT +%d" % pts)
+		_drift_time = 0.0
+
+
+## Driving camera: look ahead along your velocity, zoom out with speed.
+func _driving_camera(st: Dictionary) -> void:
+	var world := get_tree().get_first_node_in_group("level")
+	if world == null:
+		return
+	var rig: IsoCameraRig = world.camera_rig
+	var sp := vel.length()
+	rig.look_offset = vel.normalized() * clampf(sp * 0.6, 0.0, 14.0) if sp > 0.5 else Vector3.ZERO
+	rig.target_zoom = st.cam_zoom * (1.0 + 0.35 * clampf(sp / st.top_speed, 0.0, 1.0))
 
 
 func _face_along_lane() -> void:

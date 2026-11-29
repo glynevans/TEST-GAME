@@ -38,6 +38,7 @@ func _run() -> void:
 	await _test_destruction()
 	await _test_gunplay_and_cover()
 	_test_night()
+	await _test_handling()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -750,8 +751,8 @@ func _test_destruction() -> void:
 	var bollard = props.filter(func(x): return x.kind == "bollard" and not x.broken)[0]
 	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode == 0 and c.kind == 0)[0]
 	car.mode = 3
-	car.speed = 12.0
 	car.global_position = bollard.global_position - car.forward() * 2.2
+	car.vel = car.forward() * 12.0
 	car._drive_player(0.016)
 	_check(bollard.broken, "driving into a bollard knocks it over")
 	car.mode = 4
@@ -865,6 +866,106 @@ func _test_night() -> void:
 	var lamp: Node3D = get_nodes_in_group("street_lamps").filter(func(l): return l.pool >= 0 and world.pools.is_on(l.pool))[0]
 	lamp.on_hack("overload")
 	_check(not world.pools.is_on(lamp.pool), "a dead lamp's pool of light goes out")
+
+
+# --- Stage 3E: handling --------------------------------------------------------------
+
+func _drive(car: Node3D, seconds: float, actions: Array) -> void:
+	for a in actions:
+		Input.action_press(a)
+	for i in int(seconds * 60.0):
+		car._drive_player(1.0 / 60.0)
+	for a in actions:
+		Input.action_release(a)
+
+
+func _test_car(kind: int, at: Vector3) -> Node3D:
+	var car: Node3D = load("res://scripts/traffic/city_car.gd").new()
+	car.kind = kind
+	world.traffic_root.add_child(car)
+	car.set_physics_process(false)
+	car.mode = 3
+	car.offroad_check = false
+	car.global_position = at
+	car.rotation = Vector3(0, PI, 0)     # facing +Z: open ground, away from the city
+	car.vel = Vector3.ZERO
+	return car
+
+
+func _test_handling() -> void:
+	var open_area := Vector3(0, 0.05, 160)
+	var car := _test_car(0, open_area)
+	_drive(car, 6.0, ["move_forward"])
+	var top: float = car.stats().top_speed
+	_check(absf(car.vel.length() - top) < top * 0.1, "a car reaches its top speed (%.1f / %.1f m/s)" % [car.vel.length(), top])
+	var bus := _test_car(2, open_area + Vector3(60, 0, 0))
+	_drive(bus, 6.0, ["move_forward"])
+	_check(bus.vel.length() < car.vel.length(), "a bus is slower than a car")
+
+	# Turning: same speed, bus turns less.
+	car.vel = -car.global_basis.z * 12.0
+	bus.vel = -bus.global_basis.z * 12.0
+	var y0: float = car.rotation.y
+	var b0: float = bus.rotation.y
+	_drive(car, 0.5, ["move_left"])
+	_drive(bus, 0.5, ["move_left"])
+	_check(absf(angle_difference(car.rotation.y, y0)) > absf(angle_difference(bus.rotation.y, b0)), "a bus turns slower than a car")
+
+	# Handbrake turns tighter.
+	car.rotation.y = 0.0
+	car.vel = -car.global_basis.z * 15.0
+	_drive(car, 0.6, ["move_left"])
+	var normal_turn := absf(car.rotation.y)
+	car.rotation.y = 0.0
+	car.vel = -car.global_basis.z * 15.0
+	_drive(car, 0.6, ["move_left", "handbrake"])
+	_check(absf(car.rotation.y) > normal_turn, "the handbrake swings the car round harder")
+	_check(SkidMarks.of(self).count() > 0, "skidding leaves marks on the road")
+
+	# Boost.
+	car.rotation.y = 0.0
+	car.vel = Vector3.ZERO
+	car._boost_left = 0.0
+	car._boost_cooldown = 0.0
+	_drive(car, 1.5, ["move_forward", "boost"])
+	_check(car.boosting(), "Shift fires the boost")
+	_check(car.vel.length() > top, "boosting goes past normal top speed (%.1f)" % car.vel.length())
+	_drive(car, 7.0, [])
+	_check(car.boost_charge() > 0.95, "the boost recharges")
+
+	# Sliding along a wall instead of stopping dead (the back wall of an
+	# outer-row building: open ground behind it, nothing else in the way).
+	var b: BuildingData = world.buildings[2]
+	var out: Vector3 = b.lot.basis * Vector3(0, 0, 1)
+	var along: Vector3 = b.lot.basis * Vector3(1, 0, 0)
+	var start := b.lot * Vector3(-b.width * 0.5 + 1.0, 0, b.depth * 0.5 + 2.6)
+	var wall_car := _test_car(0, Vector3(start.x, 0.05, start.z))
+	var dir := (along - out * 0.6).normalized()     # angled into the wall
+	wall_car.rotation.y = atan2(-dir.x, -dir.z)
+	wall_car.vel = dir * 10.0
+	_drive(wall_car, 0.7, ["move_forward"])
+	var slid: float = (wall_car.global_position - Vector3(start.x, 0.05, start.z)).dot(along)
+	_check(slid > 3.0, "glancing a wall slides along it (%.1f m)" % slid)
+
+	# Off-road is slower.
+	car.offroad_check = true
+	car._offroad = true
+	car.global_position = open_area
+	car.vel = Vector3.ZERO
+	car.rotation.y = PI
+	_drive(car, 6.0, ["move_forward"])
+	_check(car.vel.length() < top * 0.75, "off the road you're slower (%.1f)" % car.vel.length())
+
+	# Driving camera looks ahead.
+	world.camera_rig.look_offset = Vector3.ZERO
+	car.offroad_check = false
+	car.vel = -car.global_basis.z * 20.0
+	car._driving_camera(car.stats())
+	_check(world.camera_rig.look_offset.length() > 8.0 and world.camera_rig.target_zoom > car.stats().cam_zoom,
+		"at speed the camera looks ahead and zooms out")
+	world.camera_rig.look_offset = Vector3.ZERO
+	for c in [car, bus, wall_car]:
+		c.queue_free()
 
 
 func _test_draw_budget() -> void:

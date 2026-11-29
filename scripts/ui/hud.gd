@@ -261,7 +261,10 @@ func _icon(name: String, centre: Vector2, scale: float, col: Color) -> void:
 ## and a reload bar.
 func _draw_weapon_panel() -> void:
 	var w := _weapons()
-	if w == null or _world.player.vehicle:
+	if w == null:
+		return
+	if _world.player.vehicle:
+		_draw_speedo(_world.player.vehicle)
 		return
 	var size := _draw.get_rect().size
 	var box := Rect2(size.x - 330, size.y - 130, 300, 100) if not _touch else Rect2(size.x * 0.5 - 150, 150, 300, 90)
@@ -279,6 +282,24 @@ func _draw_weapon_panel() -> void:
 		var bar := Rect2(box.position + Vector2(105, 84), Vector2(180 * w.reload_progress(), 6))
 		_draw.draw_rect(bar, StyleKit.color("hack"))
 		_draw.draw_string(font, box.position + Vector2(200, 74), "RELOADING", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, StyleKit.color("hack"))
+
+
+## Driving: speed in mph and the boost bar where the weapon panel goes.
+func _draw_speedo(car: Node3D) -> void:
+	var size := _draw.get_rect().size
+	var box := Rect2(size.x - 330, size.y - 130, 300, 100) if not _touch else Rect2(size.x * 0.5 - 150, 150, 300, 90)
+	_draw.draw_rect(box, Color(0, 0, 0, 0.6))
+	_draw.draw_rect(box, Color(1, 1, 1, 0.25), false, 2.0)
+	var font := ThemeDB.fallback_font
+	var mph := int(round(absf(car.vel.length()) * 2.237))
+	_draw.draw_string(font, box.position + Vector2(20, 62), "%d" % mph, HORIZONTAL_ALIGNMENT_LEFT, -1, 50, STAR_WHITE)
+	_draw.draw_string(font, box.position + Vector2(110, 62), "MPH", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1, 1, 1, 0.6))
+	var charge: float = car.boost_charge()
+	var bar := Rect2(box.position + Vector2(170, 44), Vector2(110, 12))
+	_draw.draw_rect(bar, Color(1, 1, 1, 0.15))
+	_draw.draw_rect(Rect2(bar.position, Vector2(bar.size.x * charge, bar.size.y)),
+		Color("ff8c42") if car.boosting() else StyleKit.color("hack"))
+	_draw.draw_string(font, bar.position + Vector2(0, -6), "BOOST", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.7))
 
 
 ## Crosshair at the mouse: the gap shows the current spread; it flashes red

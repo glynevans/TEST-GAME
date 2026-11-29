@@ -65,7 +65,12 @@ Full plan: [STAGE3.md](STAGE3.md).
   - Upper windows that break and stay dark after a blackout.
   - Bins, benches, bollards, phone boxes, market stalls and trees that break.
   - One shared, capped debris mesh; weapons balanced against cars.
-- **3e** Better car controls (new).
+- **3e** Better car controls (in progress).
+  - ✅ Per-vehicle stats; grip and drift handling; speed-dependent steering;
+    sliding along walls; body roll; handbrake, boost, skid marks, drift
+    chaos; kerbs and pavements slow you; look-ahead driving camera; speedo
+    and boost bar; touch BRAKE and BOOST.
+  - Still to do: 3E.3 to 3E.5 and 3E.7 to 3E.9 (see STAGE_PROMPTS.md).
   - Handling:
     - A handbrake (Space) for skids and handbrake turns.
     - Real grip and drift, and body roll you can see.

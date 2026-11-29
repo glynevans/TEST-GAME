@@ -91,6 +91,9 @@ func _ready() -> void:
 	var pool := DebrisPool.new()
 	pool.name = "DebrisPool"
 	add_child(pool)
+	var skids := SkidMarks.new()
+	skids.name = "SkidMarks"
+	add_child(skids)
 	_build_environment()
 	_build_ground()
 	_build_road()
