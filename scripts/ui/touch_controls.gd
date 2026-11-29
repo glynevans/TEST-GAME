@@ -42,13 +42,22 @@ func _size() -> Vector2:
 ## Button layout, recomputed from the screen size so it fits any phone.
 func _buttons() -> Dictionary:
 	var s := _size()
-	return {
+	var buttons := {
 		"hack": [Vector2(s.x - 150, s.y - 160), 82.0],
 		"alt": [Vector2(s.x - 330, s.y - 100), 62.0],
 		"next": [Vector2(s.x - 120, s.y - 330), 50.0],
 		"rot_l": [Vector2(s.x - 250, 80), 42.0],
 		"rot_r": [Vector2(s.x - 140, 80), 42.0],
+		"scan": [Vector2(s.x - 360, 80), 42.0],
 	}
+	var sc: Scanner = _world.scanner if _world else null
+	if sc and sc.is_open:
+		if sc.next_upgrade_cost() > 0:
+			buttons["upgrade"] = [Vector2(s.x - 470, 80), 42.0]
+		if sc.level() >= 3:
+			buttons["floor_up"] = [Vector2(s.x - 120, s.y - 450), 40.0]
+			buttons["floor_down"] = [Vector2(s.x - 220, s.y - 450), 40.0]
+	return buttons
 
 
 func _button_at(pos: Vector2) -> String:
@@ -165,6 +174,14 @@ func _fire(id: String) -> void:
 			rig.rotate_step(-1)
 		"rot_r":
 			rig.rotate_step(1)
+		"scan":
+			_world.scanner.toggle()
+		"upgrade":
+			_world.scanner.try_upgrade()
+		"floor_up":
+			_world.scanner.change_floor(1)
+		"floor_down":
+			_world.scanner.change_floor(-1)
 
 
 func _process(_delta: float) -> void:
@@ -210,7 +227,16 @@ func _on_draw() -> void:
 				text = "<"
 			"rot_r":
 				text = ">"
-		var fill := Color(hack_col, 0.75) if _pressed.has(id) else ink
+			"scan":
+				text = "SCAN"
+			"upgrade":
+				text = "L%d" % (_world.scanner.level() + 1)
+			"floor_up":
+				text = "UP"
+			"floor_down":
+				text = "DN"
+		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
+		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)
 		_pad.draw_arc(centre, radius, 0, TAU, 40, Color(hack_col, 1.0 if enabled else 0.3), 4.0)
 		_draw_text(centre, text, Color(1, 1, 1, 1.0 if enabled else 0.4), 20 if text.length() > 6 else 28,

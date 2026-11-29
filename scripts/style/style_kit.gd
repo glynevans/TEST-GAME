@@ -50,6 +50,8 @@ enum Tile {
 
 static var _solid: ShaderMaterial
 static var _outline: ShaderMaterial
+static var _building: ShaderMaterial          # same shader; ghosts when scanning
+static var _building_outline: ShaderMaterial
 static var _box_cache := {}
 
 
@@ -61,31 +63,54 @@ static func facade(rng: RandomNumberGenerator) -> Color:
 	return FACADES[rng.randi() % FACADES.size()]
 
 
-## The shared material. Set `outlined` false for tiny parts (saves a pass).
-static func material() -> ShaderMaterial:
+## The shared material. `building` = the copy used for building exteriors,
+## which the scanner can turn into see-through ghosts.
+static func material(building := false) -> ShaderMaterial:
 	if _solid == null:
+		var atlas: Texture2D = load("res://art/atlas.png")
 		_outline = ShaderMaterial.new()
 		_outline.shader = load("res://shaders/toon_outline.gdshader")
 		_solid = ShaderMaterial.new()
 		_solid.shader = load("res://shaders/toon_solid.gdshader")
-		_solid.set_shader_parameter("atlas", load("res://art/atlas.png"))
+		_solid.set_shader_parameter("atlas", atlas)
 		_solid.next_pass = _outline
-	return _solid
+		_building_outline = _outline.duplicate()
+		_building_outline.set_shader_parameter("is_building", true)
+		_building = _solid.duplicate()
+		_building.set_shader_parameter("is_building", true)
+		_building.next_pass = _building_outline
+	return _building if building else _solid
+
+
+static func _all_materials() -> Array[ShaderMaterial]:
+	material()
+	return [_solid, _outline, _building, _building_outline]
 
 
 ## Called every frame by the camera rig with the player's position.
 static func update_focus(focus: Vector3, view_dir: Vector3, radius: float) -> void:
-	material()
-	for m: ShaderMaterial in [_solid, _outline]:
+	for m in _all_materials():
 		m.set_shader_parameter("focus_pos", focus)
 		m.set_shader_parameter("view_dir", view_dir)
 		m.set_shader_parameter("xray_radius", radius)
 
 
-static func instance(mesh: Mesh) -> MeshInstance3D:
+## Called by the scanner: ghost buildings within `radius` of `centre` and cut
+## them away above `cut_height`.
+static func update_scan(active: bool, centre: Vector3, radius: float, cut_height: float) -> void:
+	for m: ShaderMaterial in [_building, _building_outline]:
+		if m == null:
+			material()
+		m.set_shader_parameter("scan_active", active)
+		m.set_shader_parameter("scan_center", centre)
+		m.set_shader_parameter("scan_radius", radius)
+		m.set_shader_parameter("cut_height", cut_height)
+
+
+static func instance(mesh: Mesh, building := false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = material()
+	mi.material_override = material(building)
 	return mi
 
 
@@ -179,10 +204,10 @@ class Builder:
 		return mesh
 
 	## Commit and add as a MeshInstance3D under `parent`.
-	func flush_to(parent: Node, name := "Batch") -> MeshInstance3D:
+	func flush_to(parent: Node, name := "Batch", building := false) -> MeshInstance3D:
 		if is_empty():
 			return null
-		var mi := StyleKit.instance(commit())
+		var mi := StyleKit.instance(commit(), building)
 		mi.name = name
 		parent.add_child(mi)
 		return mi

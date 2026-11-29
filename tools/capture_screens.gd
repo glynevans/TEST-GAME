@@ -54,6 +54,28 @@ func _run() -> void:
 	await _view(45.0, -55.0, 60.0)
 	await _frames(40)
 	_save("06_blackout")
+	world._blackout_left = 0.01
+	await _frames(5)
+
+	# Scanner at each level, from the pavement in front of a building.
+	var b: BuildingData = world.buildings[3]
+	player.global_position = b.lot * Vector3(0, 0.3, -b.depth * 0.5 - 3.5)
+	player.reset_physics_interpolation()
+	var out_dir_v: Vector3 = b.lot.basis * Vector3(0, 0, -1)
+	var face_yaw := rad_to_deg(atan2(-out_dir_v.x, -out_dir_v.z)) + 180.0
+	await _view(face_yaw + 25.0, -55.0, 30.0)
+	var sc: Scanner = world.scanner
+	sc.set_open(true)
+	await _frames(12)
+	_save("07_scan_level1")
+	world.session.money = 1000
+	sc.try_upgrade()
+	await _frames(40)
+	_save("08_scan_level2")
+	sc.try_upgrade()
+	sc.change_floor(1)
+	await _frames(40)
+	_save("09_scan_level3_floor1")
 	quit(0)
 
 

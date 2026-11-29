@@ -14,6 +14,10 @@ const COOL_RATE := 0.25
 var money := 0
 var chaos := 0
 var heat := 0.0
+## Scanner app: 1 = see hackables through walls, 2 = ground-floor rooms,
+## 3 = every floor, people and wiring. Bonus metres come from hacked routers.
+var scan_level := 1
+var scan_bonus := 0.0
 var _quiet_for := 0.0
 
 
@@ -30,6 +34,15 @@ func add_money(amount: int, why := "") -> void:
 	if why != "":
 		message.emit("+£%d  %s" % [amount, why])
 	changed.emit()
+
+
+## Spend money if there's enough. Returns true on success.
+func spend(amount: int) -> bool:
+	if money < amount:
+		return false
+	money -= amount
+	changed.emit()
+	return true
 
 
 func add_chaos(amount: int) -> void:

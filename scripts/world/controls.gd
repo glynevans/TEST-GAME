@@ -15,6 +15,10 @@ const KEYS := {
 	"cam_rotate_left": [KEY_Q],
 	"cam_rotate_right": [KEY_E],
 	"cam_reset": [KEY_R],
+	"scan": [KEY_X],
+	"scan_upgrade": [KEY_U],
+	"floor_up": [KEY_PAGEUP, KEY_BRACKETRIGHT],
+	"floor_down": [KEY_PAGEDOWN, KEY_BRACKETLEFT],
 }
 
 

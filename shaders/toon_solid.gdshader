@@ -10,6 +10,7 @@ shader_type spatial;
 render_mode specular_disabled, cull_back;
 
 #include "res://shaders/xray.gdshaderinc"
+#include "res://shaders/scan.gdshaderinc"
 
 uniform sampler2D atlas : source_color, filter_nearest, repeat_disable;
 uniform float shadow_tint = 0.45;
@@ -58,12 +59,24 @@ vec3 detail() {
 }
 
 void fragment() {
+	float mode = scan_mode(world_pos);
+	if (mode > 1.5) {
+		discard;
+	}
 	if (no_xray < 0.5) {
 		xray_discard(world_pos, FRAGCOORD.xy);
 	}
 	ALBEDO = COLOR.rgb * detail();
 	ROUGHNESS = 1.0;
 	EMISSION = ALBEDO * COLOR.a * glow_energy;
+	if (mode > 0.5) {
+		// Ghost wall: keep ~1 pixel in 6, tinted cyan, so rooms show through.
+		if (bayer4(FRAGCOORD.xy) > 0.17) {
+			discard;
+		}
+		ALBEDO = mix(ALBEDO, SCAN_CYAN, 0.7);
+		EMISSION = SCAN_CYAN * 0.6;
+	}
 }
 
 void light() {

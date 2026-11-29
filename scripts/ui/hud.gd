@@ -8,6 +8,7 @@ var _world: Node
 var _session: Session
 var _stats: Label
 var _heat: Label
+var _scan: Label
 var _log: Label
 var _entries: Array = []   # [text, time_left]
 
@@ -17,6 +18,7 @@ func _ready() -> void:
 		var help := _make_label(
 			"WASD move   Shift sprint\n"
 			+ "F hack   G alt hack   Tab next target\n"
+			+ "X scanner   U upgrade scanner   PgUp/PgDn floor\n"
 			+ "Q / E rotate   Right-drag orbit   Wheel zoom", 17)
 		help.position = Vector2(20, 16)
 
@@ -25,6 +27,9 @@ func _ready() -> void:
 	_heat = _make_label("", 30)
 	_anchor_top_right(_heat, 56)
 	_heat.add_theme_color_override("font_color", StyleKit.color("heat"))
+	_scan = _make_label("", 22)
+	_anchor_top_right(_scan, 96)
+	_scan.add_theme_color_override("font_color", StyleKit.color("hack"))
 
 	_log = _make_label("", 20)
 	_log.anchor_top = 1.0
@@ -68,6 +73,8 @@ func bind(world: Node) -> void:
 	_session.changed.connect(_refresh)
 	if world.player and world.player.hack:
 		world.player.hack.hack_performed.connect(push_message)
+	if world.scanner:
+		world.scanner.opened_changed.connect(func(_o): _refresh())
 	push_message("> link established. hack anything.")
 	_refresh()
 
@@ -83,9 +90,26 @@ func _refresh() -> void:
 	if _session == null:
 		return
 	_stats.text = "£%d   chaos %d" % [_session.money, _session.chaos]
+	_refresh_scan()
 	var stars := _session.stars()
 	# Plain characters: the web build's default font has no star glyphs.
 	_heat.text = "HEAT [" + "#".repeat(stars) + "-".repeat(5 - stars) + "]"
+
+
+func _refresh_scan() -> void:
+	var sc: Scanner = _world.scanner if _world else null
+	if sc == null:
+		_scan.text = ""
+		return
+	var text := "SCAN L%d" % sc.level()
+	if sc.is_open:
+		text = "SCANNING L%d" % sc.level()
+		if sc.level() >= 3:
+			text += "  floor %d" % sc.floor_index
+	var cost := sc.next_upgrade_cost()
+	if cost > 0:
+		text += "   upgrade £%d" % cost
+	_scan.text = text
 
 
 func _make_label(text: String, size: int) -> Label:
@@ -108,6 +132,8 @@ func _redraw_log() -> void:
 
 
 func _process(delta: float) -> void:
+	if _scan:
+		_refresh_scan()
 	if _entries.is_empty():
 		return
 	for e in _entries:

@@ -43,12 +43,33 @@ var width := 8.0
 var depth := 10.0
 var height := 10.0
 var lot := Transform3D.IDENTITY     # centre of the footprint; local -Z faces the street
+var occupants := 0                  # people inside (seen at scan level 3)
 var doors: Array[Transform3D] = []  # local to the lot
 var windows: Array[Transform3D] = []
 
 
 func front_z() -> float:
 	return -depth * 0.5
+
+
+## Floor 0 is the tall ground floor (shopfront + sign); upper floors are 3.2 m.
+static func floor_base(i: int) -> float:
+	return 0.0 if i == 0 else 4.0 + (i - 1) * 3.2
+
+
+static func floor_top(i: int) -> float:
+	return 4.0 if i == 0 else floor_base(i) + 3.2
+
+
+## Number of floors that fit under this building's height (matches the
+## rows of windows on the facade).
+static func floors_for_height(h: float) -> int:
+	var n := 1
+	var y := 5.6
+	while y < h - 1.6:
+		n += 1
+		y += 3.2
+	return n
 
 
 func is_shop() -> bool:
@@ -83,7 +104,8 @@ static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float) -> Bu
 	b.width = w
 	b.depth = d
 	b.height = h
-	b.floors = maxi(2, int(h / 3.2))
+	b.floors = floors_for_height(h)
+	b.occupants = b.seed % 5
 	var vkey := b.use if VARIANTS.has(b.use) else b.upper_use()
 	if VARIANTS.has(vkey):
 		b.variant = VARIANTS[vkey][b.seed % VARIANTS[vkey].size()]

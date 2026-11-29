@@ -5,6 +5,7 @@ shader_type spatial;
 render_mode unshaded, cull_front, shadows_disabled;
 
 #include "res://shaders/xray.gdshaderinc"
+#include "res://shaders/scan.gdshaderinc"
 
 uniform vec4 outline_color : source_color = vec4(0.09, 0.06, 0.13, 1.0);
 uniform float outline_width = 0.07;
@@ -19,8 +20,21 @@ void vertex() {
 }
 
 void fragment() {
-	if (no_xray < 0.5) {
+	float mode = scan_mode(world_pos);
+	if (mode > 1.5) {
+		discard;
+	}
+	if (no_xray < 0.5 && mode < 0.5) {
 		xray_discard(world_pos, FRAGCOORD.xy);
 	}
-	ALBEDO = outline_color.rgb;
+	if (mode > 0.5) {
+		// Ghosted buildings: a solid cyan line where the cut slices the walls,
+		// dithered elsewhere so the far walls don't hide the rooms.
+		if (world_pos.y < cut_height - 0.15 && bayer4(FRAGCOORD.xy) > 0.17) {
+			discard;
+		}
+		ALBEDO = SCAN_CYAN * 1.8;
+	} else {
+		ALBEDO = outline_color.rgb;
+	}
 }

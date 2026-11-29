@@ -44,6 +44,7 @@ var player: CharacterBody3D
 var camera_rig: IsoCameraRig
 var hud: CanvasLayer
 var touch: CanvasLayer
+var scanner: Scanner
 var lights: Array[Node3D] = []
 ## Every building on the block, in build order (see BuildingData).
 var buildings: Array[BuildingData] = []
@@ -90,6 +91,11 @@ func _ready() -> void:
 	_props.flush_to(self, "Props")
 	_spawn_traffic()
 	_spawn_pedestrians()
+	scanner = Scanner.new()
+	scanner.name = "Scanner"
+	scanner.world = self
+	scanner.session = session
+	add_child(scanner)
 	hud = HudScript.new()
 	hud.name = "HUD"
 	add_child(hud)
@@ -414,14 +420,14 @@ func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, le
 		var data := BuildingData.roll(rng, w, depth, rng.randf_range(8.0, 17.0))
 		if data.use == "house":
 			data.height = minf(data.height, 12.0)   # terraces are lower than shops
-			data.floors = maxi(2, int(data.height / 3.2))
+			data.floors = BuildingData.floors_for_height(data.height)
 		var centre := start + dir * (x + w * 0.5) + out * (depth * 0.5)
 		data.lot = Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre)
 		buildings.append(data)
 		_build_building(row, solid, lit, data)
 		x += w
-	solid.flush_to(row, "Buildings")
-	var lit_mi := lit.flush_to(row, "LitWindows")
+	solid.flush_to(row, "Buildings", true)
+	var lit_mi := lit.flush_to(row, "LitWindows", true)
 	if lit_mi:
 		_lit_meshes.append(lit_mi)
 

@@ -29,6 +29,8 @@ func _run() -> void:
 	await _test_pedestrians()
 	await _test_touch()
 	_test_buildings()
+	_test_interior_contents()
+	await _test_scanner()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -260,6 +262,102 @@ func _test_buildings() -> void:
 	_check(houses.all(func(b): return b.variant != ""), "houses get an interior variant")
 	var atlas = StyleKit.material().get_shader_parameter("atlas")
 	_check(atlas is Texture2D and atlas.get_width() == 512, "detail atlas is loaded into the shared material")
+
+
+# --- Stage 3b: interiors and scanner -------------------------------------------
+
+func _fake_building(use: String, variant: String, seed_value := 42) -> BuildingData:
+	var b := BuildingData.new()
+	b.use = use
+	b.variant = variant
+	b.seed = seed_value
+	b.width = 10.0
+	b.depth = 12.0
+	b.height = 14.0
+	b.floors = BuildingData.floors_for_height(b.height)
+	b.occupants = 2
+	return b
+
+
+func _props_of(b: BuildingData, floor_i: int) -> Array:
+	var node := InteriorBuilder.build(b, floor_i)
+	var props: Array = node.get_meta("props")
+	var devices := node.get_children().filter(func(c): return c.get_script() != null).size()
+	node.free()
+	return [props, devices]
+
+
+func _test_interior_contents() -> void:
+	var records: Array = _props_of(_fake_building("records", "indie"), 0)[0]
+	_check(records.has("crates") and records.has("till"), "record shop has crates and a till")
+	var pub: Array = _props_of(_fake_building("pub", ""), 0)[0]
+	_check(pub.has("bar") and pub.has("fruit_machine"), "pub has a bar and a fruit machine")
+	var takeaway: Array = _props_of(_fake_building("takeaway", ""), 0)[0]
+	_check(takeaway.has("grill") and takeaway.has("fryer"), "takeaway has a grill and fryer")
+	var family: Array = _props_of(_fake_building("house", "family home"), 0)[0]
+	var student: Array = _props_of(_fake_building("house", "student flat-share"), 0)[0]
+	_check(family.has("sofa") and family.has("kitchen"), "house has a front room and kitchen")
+	_check(student.has("pizza_boxes") and not family.has("pizza_boxes"), "house variants furnish differently")
+	var upstairs: Array = _props_of(_fake_building("house", "family home"), 1)[0]
+	_check(upstairs.has("bed") and upstairs.has("bath"), "house upstairs has bedrooms and a bathroom")
+	var crypto: Array = _props_of(_fake_building("records", "crypto flat"), 1)[0]
+	_check(crypto.has("mining_rig"), "crypto flat upstairs is full of mining rigs")
+	var office: Array = _props_of(_fake_building("bank", ""), 1)[0]
+	_check(office.count("office_desk") >= 3, "offices above a bank have desks")
+	var pc_devices: int = _props_of(_fake_building("cowork", "startup"), 1)[1]
+	_check(pc_devices >= 3, "interiors carry hackable appliances (%d)" % pc_devices)
+
+
+func _test_scanner() -> void:
+	var sc: Scanner = world.scanner
+	var mat := StyleKit.material(true)
+	_go_near(world.buildings[3].lot * Vector3(0, 0, -world.buildings[3].depth * 0.5 - 4.0))
+	await _frames(5)
+	_check(not sc.is_open and sc.visible_interiors().is_empty(), "scanner closed: no interiors shown")
+	_check(not mat.get_shader_parameter("scan_active"), "scanner closed: buildings drawn solid")
+
+	sc.set_open(true)
+	await _frames(20)
+	_check(sc.visible_interiors().is_empty(), "level 1: still no interiors")
+	var markers := sc._markers.filter(func(m): return m.visible).size()
+	_check(markers > 0, "level 1: hackables marked through walls (%d)" % markers)
+
+	session.money = 100
+	_check(not sc.try_upgrade(), "can't upgrade without £150")
+	session.money = 1000
+	_check(sc.try_upgrade() and session.scan_level == 2 and session.money == 850, "upgrade to level 2 costs £150")
+	await _frames(30)
+	var shown := sc.visible_interiors()
+	_check(shown.size() >= 1 and shown.size() <= Scanner.MAX_INTERIORS,
+		"level 2: nearby interiors appear, capped (%d)" % shown.size())
+	_check(mat.get_shader_parameter("scan_active") == true, "level 2: building walls ghost out")
+	var people_hidden := shown.all(func(n): return n.get_node_or_null("People") == null or not n.get_node("People").visible)
+	_check(people_hidden, "level 2: people inside not shown yet")
+
+	var router: Node3D = null
+	for n in shown:
+		for c in n.get_children():
+			if c.get("kind") == "router":
+				router = c
+	if router:
+		var r0 := sc.radius()
+		router.on_hack("piggyback")
+		_check(sc.radius() > r0, "hacking a router extends scan range")
+	else:
+		print("  info no router in the nearby interiors; skipped router check")
+
+	_check(sc.try_upgrade() and session.scan_level == 3, "upgrade to level 3")
+	sc.change_floor(1)
+	await _frames(30)
+	_check(sc.floor_index == 1 and is_equal_approx(float(mat.get_shader_parameter("cut_height")), BuildingData.floor_top(1) - 0.25),
+		"level 3: step up a floor")
+	var with_people := sc.visible_interiors().filter(func(n): return n.get_node_or_null("People") and n.get_node("People").visible)
+	_check(not with_people.is_empty(), "level 3: people inside shown")
+
+	sc.set_open(false)
+	await _frames(3)
+	_check(sc.visible_interiors().is_empty() and mat.get_shader_parameter("scan_active") == false,
+		"closing the scanner hides every interior")
 
 
 func _test_draw_budget() -> void:
