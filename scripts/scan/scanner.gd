@@ -22,6 +22,9 @@ var session: Session
 var is_open := false
 var floor_index := 0
 
+## Set by the level once any building has been blown open.
+var has_breaches := false
+
 ## Building you're inside (set by the level) and which floor you're on.
 var inside: BuildingData
 var inside_floor := 0
@@ -183,6 +186,8 @@ func _apply_shader() -> void:
 		if not node.visible or rects.size() >= 8:
 			continue
 		var b: BuildingData = world.buildings[node.get_meta("building")]
+		if b.breached and b != inside and not is_open:
+			continue      # seen through the hole, walls stay solid
 		rects.append(_footprint(b))
 		cuts.append(BuildingData.floor_top(node.get_meta("floor")) - 0.25)
 	StyleKit.update_reveals(rects, cuts)
@@ -217,7 +222,7 @@ func _process(delta: float) -> void:
 		_reveals.erase(idx)
 		_refresh_left = 0.0
 
-	if not is_open and inside == null:
+	if not is_open and inside == null and not has_breaches:
 		# Free interiors a while after closing, to give memory back.
 		_closed_for += delta
 		if _closed_for > 10.0 and not _interiors.is_empty():
@@ -259,6 +264,12 @@ func _wanted() -> Dictionary:
 	var wanted := {}
 	if inside:
 		wanted["%d:%d" % [inside.index, inside_floor]] = true
+	# Blown-open buildings show their ground floor through the hole.
+	if has_breaches:
+		var me := _player_pos()
+		for b: BuildingData in world.buildings:
+			if b.breached and b.lot.origin.distance_to(me) < 50.0:
+				wanted["%d:0" % b.index] = true
 	# Cleared smart glass only helps while you're scanning.
 	if is_open:
 		for idx: int in _reveals:

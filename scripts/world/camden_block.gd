@@ -337,9 +337,26 @@ func _break_window(b: BuildingData, e: Array) -> void:
 	Fx.debris(self, b.lot * (local + Vector3(0, 0, -0.3)), Color("bfe9ff"), 10, 0.14, 4.0)
 
 
-## An explosion at `centre`: dent nearby walls, crack windows, or (past the
-## caps) just scorch them. Craters never go through the wall.
-func damage_facade(centre: Vector3, radius: float) -> void:
+## One explosion, everything it does: fireball, damage to everything in
+## range, walls dented or blown open, a scorch mark, camera shake, panic.
+func explode(at: Vector3, radius: float, damage: float, tint := Color("2a2a2a")) -> void:
+	Fx.explosion(self, at, tint)
+	Damageable.blast(get_tree(), at, radius, damage)
+	damage_facade(at, radius, damage / 140.0)
+	scorch(at)
+	var d: float = player.global_position.distance_to(at) if player else 99.0
+	camera_rig.shake(clampf(0.9 - d / 40.0, 0.15, 0.9))
+	session.add_heat(1.0)
+	session.add_chaos(20)
+	for ped in get_tree().get_nodes_in_group("pedestrians"):
+		ped.panic_from(at, radius * 4.0)
+
+
+## An explosion (or a hard crash) at `centre`: dent nearby walls, crack
+## windows, or scorch them past the crater caps. Each hit wears the wall
+## down; when it gives way the building is breached: blown open, with its
+## ground floor visible and walkable through the hole.
+func damage_facade(centre: Vector3, radius: float, power := 1.0) -> void:
 	for b: BuildingData in buildings:
 		var local: Vector3 = b.lot.affine_inverse() * centre
 		var dx := maxf(0.0, absf(local.x) - b.width * 0.5)
@@ -351,6 +368,11 @@ func damage_facade(centre: Vector3, radius: float) -> void:
 		var w := b.width - 0.15
 		var u := clampf(local.x, -w * 0.5 + 1.0, w * 0.5 - 1.0)
 		var v := clampf(local.y + 1.5, 1.2, b.height - 1.5)
+		b.wall_hp -= 140.0 * power * clampf(1.0 - dist / radius, 0.2, 1.0)
+		if not b.breached and b.wall_hp <= 0.0 and local.y < 3.0:
+			_breach(b, face, clampf(local.x, -w * 0.5 + 1.8, w * 0.5 - 1.8))
+			_dirty_rows[b.row] = true
+			continue
 		if dist < radius * 0.7 and b.craters.size() < MAX_CRATERS_PER_BUILDING and b.row.craters < MAX_CRATERS_PER_ROW:
 			b.craters.append([face, u, v])
 			b.row.craters += 1
@@ -363,6 +385,66 @@ func damage_facade(centre: Vector3, radius: float) -> void:
 				Color("1c1a22"), 0.0, true, 0, b.index, "decor")
 		_dirty_rows[b.row] = true
 		Fx.debris(self, b.lot * Vector3(u, v, face * b.depth * 0.5), b.facade_colour, 10, 0.4, 6.0)
+
+
+## The wall gives way: hollow the building out, knock a walk-in hole
+## through the wall, swap the collider for walls with a gap, and show the
+## ground floor's rooms through it.
+func _breach(b: BuildingData, face: float, u: float) -> void:
+	b.breached = true
+	b.breach_face = face
+	b.breach_u = u
+	b.craters.append([face, u, 1.6])
+	_clear_facade_near(b, face, u, 1.6, 2.4)
+	_regen_body(b)
+	_breach_colliders(b)
+	scanner.has_breaches = true
+	Fx.debris(self, b.lot * Vector3(u, 1.5, face * b.depth * 0.5), b.facade_colour, 24, 0.5, 8.0)
+	camera_rig.shake(0.6)
+	session.say("The wall's blown open!")
+	if b.alarm_armed:
+		trigger_alarm(b)
+
+
+## Colliders for a breached building: outer walls with a gap where the
+## hole is, interior partitions, and a solid block above the ground floor.
+func _breach_colliders(b: BuildingData) -> void:
+	var body := b.body
+	for c in body.get_children():
+		if c is CollisionShape3D:
+			body.remove_child(c)
+			c.queue_free()
+	var w := b.width - 0.15
+	var d := b.depth
+	var h := b.height
+	var t := 0.5
+	var off := Vector3(0, -h * 0.5, 0)       # lot-local -> body-local
+	var add := func(centre: Vector3, size: Vector3) -> void:
+		if size.x > 0.05 and size.y > 0.05 and size.z > 0.05:
+			var cs := CollisionShape3D.new()
+			var bs := BoxShape3D.new()
+			bs.size = size
+			cs.shape = bs
+			cs.position = centre + off
+			body.add_child(cs)
+	var f := b.breach_face
+	var hole_l := b.breach_u - 1.6
+	var hole_r := b.breach_u + 1.6
+	# Wall with the hole.
+	add.call(Vector3((-w * 0.5 + hole_l) * 0.5, h * 0.5, f * (d * 0.5 - t * 0.5)), Vector3(hole_l + w * 0.5, h, t))
+	add.call(Vector3((hole_r + w * 0.5) * 0.5, h * 0.5, f * (d * 0.5 - t * 0.5)), Vector3(w * 0.5 - hole_r, h, t))
+	add.call(Vector3(b.breach_u, (3.6 + h) * 0.5, f * (d * 0.5 - t * 0.5)), Vector3(3.2, h - 3.6, t))
+	# The other walls.
+	add.call(Vector3(0, h * 0.5, -f * (d * 0.5 - t * 0.5)), Vector3(w, h, t))
+	add.call(Vector3(-w * 0.5 + t * 0.5, h * 0.5, 0), Vector3(t, h, d))
+	add.call(Vector3(w * 0.5 - t * 0.5, h * 0.5, 0), Vector3(t, h, d))
+	# Ceiling and everything above it.
+	add.call(Vector3(0, (3.9 + h) * 0.5, 0), Vector3(w, h - 3.9, d))
+	for seg: Array in InteriorBuilder._partitions(b, 0, b.width * 0.5 - 0.3, b.front_z() + 0.3, -b.front_z() - 0.3):
+		var a2: Vector2 = seg[0]
+		var c2: Vector2 = seg[1]
+		var mid := (a2 + c2) * 0.5
+		add.call(Vector3(mid.x, 1.8, mid.y), Vector3(maxf(absf(c2.x - a2.x), 0.15), 3.6, maxf(absf(c2.y - a2.y), 0.15)))
 
 
 ## Remove facade details (windows, posters) inside a new crater.
@@ -406,7 +488,20 @@ func _regen_body(b: BuildingData) -> void:
 	var add := func(centre: Vector3, size: Vector3, col: Color, t: int) -> void:
 		if size.x > 0.01 and size.y > 0.01 and size.z > 0.01:
 			row.add(b.lot * Transform3D(Basis(), centre), size, col, 0.0, true, t, b.index, "body")
-	add.call(Vector3(0, h * 0.5, (z0 + z1) * 0.5), Vector3(w, h, z1 - z0), b.facade_colour, tile)
+	if not b.breached:
+		add.call(Vector3(0, h * 0.5, (z0 + z1) * 0.5), Vector3(w, h, z1 - z0), b.facade_colour, tile)
+	else:
+		# Hollow shell: thin walls, a ceiling over the ground floor, and the
+		# upper floors left as one solid block.
+		var t := 0.45
+		var inner := b.facade_colour.darkened(0.25)
+		if not faces.has(-1.0):
+			add.call(Vector3(0, h * 0.5, z0 + t * 0.5), Vector3(w, h, t), b.facade_colour, tile)
+		if not faces.has(1.0):
+			add.call(Vector3(0, h * 0.5, z1 - t * 0.5), Vector3(w, h, t), b.facade_colour, tile)
+		add.call(Vector3(-w * 0.5 + t * 0.5, h * 0.5, (z0 + z1) * 0.5), Vector3(t, h, z1 - z0), b.facade_colour, tile)
+		add.call(Vector3(w * 0.5 - t * 0.5, h * 0.5, (z0 + z1) * 0.5), Vector3(t, h, z1 - z0), b.facade_colour, tile)
+		add.call(Vector3(0, (3.9 + h) * 0.5, (z0 + z1) * 0.5), Vector3(w - 2.0 * t, h - 3.9, z1 - z0), inner, StyleKit.Tile.CONCRETE)
 	for face: float in faces:
 		var list: Array = faces[face]
 		var outer := face * d * 0.5
@@ -443,6 +538,9 @@ func _regen_body(b: BuildingData) -> void:
 					depth = maxf(depth, DENT * (1.0 - mid.distance_to(Vector2(c[1], c[2])) / 2.6))
 				if depth > 0.0:
 					depth = clampf(depth + (float(hash(mid) % 100) / 100.0 - 0.5) * 0.15, 0.0, DENT)
+				if b.breached and face == b.breach_face and absf(mid.x - b.breach_u) < 1.6 and mid.y < 3.6:
+					cv += 1.0
+					continue          # the hole you can walk through
 				var thick := SLAB - depth
 				var col := b.facade_colour.darkened(depth * 0.7)
 				var t := tile if depth < 0.45 else StyleKit.Tile.CONCRETE
@@ -736,6 +834,7 @@ func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData)
 		fd.radius = w * 0.5
 		fd.position = Vector3(0, 2.0, -d * 0.5)
 		fd.handler = FacadeHandler.new(self, b)
+		fd.is_facade = true
 		b.body.add_child(fd)
 		b.facade_dmg = fd
 	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3),

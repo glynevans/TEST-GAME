@@ -18,6 +18,8 @@ var box_half := Vector3.ZERO
 var immune: Array[String] = []
 ## Touch auto-aim may pick this (off for walls and street clutter).
 var auto_aim := true
+## Building facade hit areas (cars ramming them go through damage_facade).
+var is_facade := false
 ## Where it was last hit (bullet end point, or blast centre).
 var last_hit := Vector3.ZERO
 

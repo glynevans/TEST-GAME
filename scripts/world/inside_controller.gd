@@ -112,8 +112,9 @@ func enter(b: BuildingData, entrance: Node3D) -> void:
 	floor_index = 0
 	if b.alarm_armed:
 		world.trigger_alarm(b)
-	_set_exterior_collision(b, false)
-	_build_colliders()
+	if not b.breached:
+		_set_exterior_collision(b, false)
+		_build_colliders()
 	var door_local: Vector3 = b.doors[0].origin
 	_place_player(b.lot * Vector3(door_local.x, 0.2, b.front_z() + 1.2))
 	entrance.set_open(true)
@@ -123,12 +124,33 @@ func enter(b: BuildingData, entrance: Node3D) -> void:
 	world.session.say("Inside: %s" % (b.sign_text if b.sign_text != "" else "a house (%s)" % b.variant))
 
 
+## Walked in through a blown-open wall: no door, no teleport.
+func enter_open(b: BuildingData) -> void:
+	inside = b
+	_entrance = null
+	floor_index = 0
+	if b.alarm_armed:
+		world.trigger_alarm(b)
+	_zoom_before = world.camera_rig.target_zoom
+	world.camera_rig.target_zoom = INSIDE_ZOOM
+	world.scanner.set_inside(b, 0)
+
+
 func leave() -> void:
 	if inside == null:
 		return
 	var b := inside
-	_free_colliders()
-	_set_exterior_collision(b, true)
+	if b.breached:
+		# Walked back out through the hole (or pressed C): stay where you are.
+		if _entrance == null:
+			world.camera_rig.target_zoom = _zoom_before
+			inside = null
+			floor_index = 0
+			world.scanner.set_inside(null)
+			return
+	else:
+		_free_colliders()
+		_set_exterior_collision(b, true)
 	var door_local: Vector3 = b.doors[0].origin
 	_place_player(b.lot * Vector3(door_local.x, 0.3, b.front_z() - 1.6))
 	if _entrance:
@@ -142,6 +164,9 @@ func leave() -> void:
 func change_floor(delta: int) -> void:
 	if inside == null:
 		world.scanner.change_floor(delta)
+		return
+	if inside.breached:
+		world.session.say("The upper floors have caved in")
 		return
 	var target := clampi(floor_index + delta, 0, inside.floors - 1)
 	if target == floor_index:
@@ -216,9 +241,17 @@ func _free_colliders() -> void:
 
 
 func _physics_process(_delta: float) -> void:
-	# Safety net: if you somehow end up outside the footprint, you've left.
 	if inside == null:
+		# Walking in through a blown-open wall.
+		if world.scanner.has_breaches and world.player.vehicle == null:
+			for b: BuildingData in world.buildings:
+				if b.breached:
+					var l: Vector3 = b.lot.affine_inverse() * world.player.global_position
+					if absf(l.x) < b.width * 0.5 - 0.6 and absf(l.z) < b.depth * 0.5 - 0.6:
+						enter_open(b)
+						return
 		return
+	# Safety net: if you somehow end up outside the footprint, you've left.
 	var local: Vector3 = inside.lot.affine_inverse() * world.player.global_position
 	if absf(local.x) > inside.width * 0.5 + 1.5 or absf(local.z) > inside.depth * 0.5 + 1.5:
 		leave()

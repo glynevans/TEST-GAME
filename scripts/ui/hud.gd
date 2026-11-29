@@ -41,6 +41,7 @@ const ICONS := {
 	"pistol": [Vector2(-0.6, -0.35), Vector2(0.7, -0.35), Vector2(0.7, 0.0), Vector2(-0.1, 0.0), Vector2(-0.3, 0.6), Vector2(-0.6, 0.6)],
 	"smg": [Vector2(-0.9, -0.3), Vector2(0.9, -0.3), Vector2(0.9, 0.05), Vector2(0.1, 0.05), Vector2(0.1, 0.65), Vector2(-0.15, 0.65), Vector2(-0.2, 0.05), Vector2(-0.9, 0.2)],
 	"shotgun": [Vector2(-1.0, -0.25), Vector2(1.0, -0.25), Vector2(1.0, -0.02), Vector2(-0.4, -0.02), Vector2(-0.7, 0.45), Vector2(-1.0, 0.45)],
+	"grenade": [Vector2(0, -0.75), Vector2(0.25, -0.55), Vector2(0.55, -0.1), Vector2(0.55, 0.4), Vector2(0.2, 0.7), Vector2(-0.2, 0.7), Vector2(-0.55, 0.4), Vector2(-0.55, -0.1), Vector2(-0.25, -0.55)],
 }
 
 
@@ -99,11 +100,12 @@ func _ready() -> void:
 			"SCAN shows what's hackable. Upgrade it to see inside buildings.",
 			"Walk up to a car and tap USE to take it."]
 	else:
-		_tips = ["WASD move, Shift sprint. F / G hack, Tab next target.",
+		_tips = ["WASD move, Shift sprint. F / G hack, T next hack target.",
 			"X opens the scanner (U upgrades it). Q / E or right-drag turns the view.",
 			"Left-click shoots where the mouse points. 1-7 picks a weapon.",
 			"Right-click aims, R reloads. Space crouches, or takes cover by a car or wall.",
 			"Mouse wheel switches weapon; hold Z for the weapon wheel. Shift+wheel zooms.",
+			"L switches to lock-on aiming: Tab cycles targets. 8 throws grenades.",
 			"C: steal a car, go into a building, get out."]
 
 
@@ -278,6 +280,10 @@ func _draw_weapon_panel() -> void:
 	var low: bool = w.mag[w.current] >= 0 and w.mag[w.current] <= int(info.mag * 0.25)
 	_draw.draw_string(font, box.position + Vector2(105, 74), ammo_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 30,
 		StyleKit.color("heat") if low else MONEY_GREEN)
+	var mode := "LOCK-ON  [Tab]" if w.aim_mode == "lock" else "CURSOR"
+	if _touch and w.aim_mode == "lock":
+		mode = "LOCK-ON"
+	_draw.draw_string(font, box.position + Vector2(105, box.size.y - 6), "aim: " + mode, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.55))
 	if w.reloading > 0.0:
 		var bar := Rect2(box.position + Vector2(105, 84), Vector2(180 * w.reload_progress(), 6))
 		_draw.draw_rect(bar, StyleKit.color("hack"))
@@ -309,6 +315,9 @@ func _draw_crosshair() -> void:
 	if w == null or _world.player.vehicle or w.wheel_open:
 		return
 	var cam := get_viewport().get_camera_3d()
+	if w.aim_mode == "lock":
+		_draw_lock(w, cam)
+		return
 	var at: Vector2
 	if _touch:
 		if not w.is_armed() or cam == null:
@@ -329,6 +338,34 @@ func _draw_crosshair() -> void:
 	if _hit_flash > 0.0:
 		for d: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
 			_draw.draw_line(at + d * 6.0, at + d * 13.0, col, 3.0)
+
+
+## Lock-on: red corner brackets round the locked target, small grey ones
+## round the next few you could Tab to.
+func _draw_lock(w: WeaponController, cam: Camera3D) -> void:
+	if cam == null:
+		return
+	var others := w.lock_candidates().slice(0, 4)
+	for d: Damageable in others:
+		if d == w.lock_target:
+			continue
+		var p := cam.unproject_position(d.global_position)
+		_brackets(p, 14.0, Color(1, 1, 1, 0.35), 2.0)
+	if w.has_lock():
+		var p2 := cam.unproject_position(w.lock_target.global_position)
+		var pulse := 1.0 + 0.12 * sin(Time.get_ticks_msec() / 120.0)
+		var col := StyleKit.color("heat") if _hit_flash <= 0.0 else STAR_WHITE
+		_brackets(p2, 24.0 * pulse, INK, 6.0)
+		_brackets(p2, 24.0 * pulse, col, 3.0)
+
+
+func _brackets(c: Vector2, r: float, col: Color, width: float) -> void:
+	var k := r * 0.45
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			var corner := c + Vector2(sx, sy) * r
+			_draw.draw_line(corner, corner - Vector2(sx * k, 0), col, width)
+			_draw.draw_line(corner, corner - Vector2(0, sy * k), col, width)
 
 
 ## Radial weapon wheel (hold Z / hold WPN). Point at a slice to pick.

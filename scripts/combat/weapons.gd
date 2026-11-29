@@ -9,6 +9,11 @@ extends Node3D
 ## to cycle, hold WPN for the wheel.
 ## Spread "blooms" while you keep firing and recovers when you stop; it is
 ## tighter when crouched or aiming and wider on the move.
+##
+## Two aiming modes (L switches; phones start in lock-on):
+##   cursor   aim with the mouse (above)
+##   lock-on  the nearest visible target is locked automatically; Tab (or
+##            TGT on touch) cycles to the next one; shots go to the lock.
 
 signal changed(text: String)
 signal hit_confirmed
@@ -26,8 +31,11 @@ const WEAPONS := {
 	"pistol":  {"label": "Pistol", "kind": "bullet", "dmg": 34.0, "rate": 0.3, "range": 40.0, "mag": 12, "reserve": 48, "reload": 1.1, "heat": 0.5, "spread": 1.5, "kick": 0.6},
 	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 8.0, "rate": 0.08, "range": 30.0, "mag": 32, "reserve": 192, "reload": 1.6, "heat": 0.18, "spread": 4.0, "kick": 0.35},
 	"shotgun": {"label": "Shotgun", "kind": "bullet", "dmg": 11.0, "rate": 0.85, "range": 16.0, "mag": 6, "reserve": 24, "reload": 2.2, "heat": 0.8, "spread": 9.0, "kick": 1.2, "pellets": 8},
+	"grenade": {"label": "Grenade", "kind": "frag", "dmg": 140.0, "rate": 1.0, "range": 20.0, "mag": 1, "reserve": 5, "reload": 0.8, "heat": 1.2, "spread": 0.0, "kick": 0.0},
 }
-const ORDER := ["baton", "taser", "paint", "emp", "pistol", "smg", "shotgun"]
+const ORDER := ["baton", "taser", "paint", "emp", "pistol", "smg", "shotgun", "grenade"]
+const FragScript := preload("res://scripts/combat/frag_grenade.gd")
+const LOCK_RANGE_BONUS := 4.0
 const WHEEL_HOLD := 0.25      # seconds holding Z before the wheel opens
 const ARMED_TIME := 1.2       # gun stays up this long after a shot
 
@@ -54,6 +62,10 @@ var _tracer_lines: Array = []    # [from, to, time_left, colour]
 var _flash: MeshInstance3D
 var _flash_left := 0.0
 var _player: Node3D
+## "cursor" or "lock".
+var aim_mode := "cursor"
+var lock_target: Damageable
+var _lock_scan := 0.0
 
 
 func _ready() -> void:
@@ -77,6 +89,8 @@ func _ready() -> void:
 	_flash.top_level = true
 	_flash.visible = false
 	add_child(_flash)
+	if Controls.is_touch_device():
+		aim_mode = "lock"
 	_emit_changed()
 
 
@@ -110,16 +124,21 @@ func next_weapon(step := 1) -> void:
 	select(owned[(i + step + owned.size()) % owned.size()])
 
 
-## Gun is up: aiming, or fired recently. The player faces the aim point.
+## Gun is up: aiming, fired recently, or locked on. The player faces the
+## aim point.
 func is_armed() -> bool:
 	return _player.get("vehicle") == null and WEAPONS[current].kind != "melee" \
-		and (aiming or _since_shot < ARMED_TIME or _stick.length() > 0.3)
+		and (aiming or _since_shot < ARMED_TIME or _stick.length() > 0.3 or (has_lock() and (_trigger or _since_shot < ARMED_TIME * 2.0)))
 
 
 # --- input ----------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("reload"):
+	if event.is_action_pressed("aim_mode"):
+		toggle_aim_mode()
+	elif event.is_action_pressed("target_next"):
+		cycle_target()
+	elif event.is_action_pressed("reload"):
 		reload()
 	elif event.is_action_pressed("weapon_next"):
 		_z_held = 0.0
@@ -162,6 +181,82 @@ func set_trigger(down: bool) -> void:
 func set_aim_stick(v: Vector2) -> void:
 	_stick = v
 	aiming = v.length() > 0.3
+
+
+# --- lock-on ----------------------------------------------------------------------
+
+func toggle_aim_mode() -> void:
+	aim_mode = "lock" if aim_mode == "cursor" else "cursor"
+	lock_target = null
+	var s := Session.of(self)
+	if s:
+		s.say("Aim: " + ("LOCK-ON (Tab cycles targets)" if aim_mode == "lock" else "CURSOR"))
+
+
+## Targets you could lock: alive, aimable, in range and in sight. Nearest
+## and most in front first.
+func lock_candidates() -> Array[Damageable]:
+	var out: Array[Damageable] = []
+	var from := _muzzle()
+	var reach: float = WEAPONS[current].range + LOCK_RANGE_BONUS
+	var facing := _facing()
+	var scored := []
+	for n in get_tree().get_nodes_in_group("damageable"):
+		var d: Damageable = n
+		if d.dead or not d.auto_aim or d.get_parent() == _player or d.get_parent() == _player.get("vehicle"):
+			continue
+		var v := d.global_position - from
+		var dist := v.length()
+		if dist > reach or dist < 0.5:
+			continue
+		if not _in_sight(from, d):
+			continue
+		var dot := facing.dot(Vector3(v.x, 0, v.z).normalized())
+		scored.append([dist * (1.6 - 0.6 * dot), d])
+	scored.sort_custom(func(a, b): return a[0] < b[0])
+	for e in scored:
+		out.append(e[1])
+	return out
+
+
+func _in_sight(from: Vector3, d: Damageable) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(from, d.global_position)
+	var excl: Array[RID] = []
+	if _player is CollisionObject3D:
+		excl.append((_player as CollisionObject3D).get_rid())
+	if d.get_parent() is CollisionObject3D:
+		excl.append((d.get_parent() as CollisionObject3D).get_rid())
+	q.exclude = excl
+	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
+
+
+## Tab / TGT: lock the next target in the list.
+func cycle_target() -> void:
+	if aim_mode != "lock":
+		return
+	var list := lock_candidates()
+	if list.is_empty():
+		lock_target = null
+		return
+	var i := list.find(lock_target)
+	lock_target = list[(i + 1) % list.size()]
+
+
+func _keep_lock(delta: float) -> void:
+	if aim_mode != "lock":
+		return
+	_lock_scan -= delta
+	var lost: bool = lock_target == null or not is_instance_valid(lock_target) or lock_target.dead \
+		or lock_target.global_position.distance_to(_muzzle()) > WEAPONS[current].range + LOCK_RANGE_BONUS * 2.0
+	if lost or _lock_scan <= 0.0:
+		_lock_scan = 0.3
+		if lost or not _in_sight(_muzzle(), lock_target):
+			var list := lock_candidates()
+			lock_target = list[0] if not list.is_empty() else null
+
+
+func has_lock() -> bool:
+	return aim_mode == "lock" and lock_target != null and is_instance_valid(lock_target) and not lock_target.dead
 
 
 # --- weapon wheel -----------------------------------------------------------------
@@ -234,6 +329,7 @@ func _process(delta: float) -> void:
 	if _player.get("vehicle"):
 		_trigger = false
 		aiming = false
+	_keep_lock(delta)
 	if not wheel_open:
 		aim_point = _aim()
 		if (_trigger or _stick.length() > 0.55) and _cooldown <= 0.0:
@@ -279,6 +375,8 @@ func spread_now() -> float:
 ## targets), the aim stick or auto-aim on touch.
 func _aim() -> Vector3:
 	var from := _muzzle()
+	if has_lock():
+		return lock_target.global_position
 	var rig = _player.get("_rig")
 	if _stick.length() > 0.3 and rig:
 		var gb: Array[Vector3] = rig.ground_basis()
@@ -392,6 +490,10 @@ func fire(at := Vector3.INF) -> bool:
 		vis.rotation.y = atan2(-flat.x, -flat.z)
 
 	match w.kind:
+		"frag":
+			var fg: Node3D = FragScript.new()
+			_player.get_parent().add_child(fg)
+			fg.launch(from, from + flat * minf(w.range, Vector2(aim_point.x - from.x, aim_point.z - from.z).length()))
 		"emp":
 			var g: Node3D = EmpScript.new()
 			_player.get_parent().add_child(g)

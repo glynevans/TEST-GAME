@@ -66,6 +66,10 @@ var facade_dmg: Damageable          # upper facade hit area (windows)
 var window_entries: Array = []      # [RowMesh, record index, lot-local pos, broken]
 var craters: Array = []             # [face (-1 front / 1 back), u, v]
 var wall_marks := 0
+var wall_hp := 260.0                # blasts and crashes wear this down
+var breached := false               # wall blown open: hollow shell, walk in
+var breach_face := -1.0
+var breach_u := 0.0
 
 
 func appliances_live() -> bool:

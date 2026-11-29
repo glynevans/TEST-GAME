@@ -55,6 +55,7 @@ func _buttons() -> Dictionary:
 		"fire": [Vector2(s.x - 480, s.y - 170), 64.0],
 		"weapon": [Vector2(s.x - 480, s.y - 330), 38.0],
 		"crouch": [Vector2(s.x - 600, s.y - 80), 44.0],
+		"target": [Vector2(s.x - 600, s.y - 240), 40.0],
 	}
 	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
 		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
@@ -64,6 +65,7 @@ func _buttons() -> Dictionary:
 		buttons.erase("fire")
 		buttons.erase("weapon")
 		buttons.erase("crouch")
+		buttons.erase("target")
 	var sc: Scanner = _world.scanner if _world else null
 	var inside_now: bool = _world != null and _world.inside != null and _world.inside.inside != null
 	if inside_now:
@@ -232,6 +234,8 @@ func _fire(id: String) -> void:
 			_world.inside.try_use()
 		"crouch":
 			_world.player.crouch_or_cover()
+		"target":
+			_world.player.weapons.cycle_target()
 
 
 func _process(_delta: float) -> void:
@@ -302,6 +306,8 @@ func _on_draw() -> void:
 				text = "COVER" if _world and _world.player.in_cover else "CROUCH"
 			"handbrake":
 				text = "BRAKE"
+			"target":
+				text = "TGT"
 			"boost":
 				text = "BOOST"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)

@@ -414,6 +414,15 @@ func _drive_player(delta: float) -> void:
 			var world := get_tree().get_first_node_in_group("level")
 			if world:
 				world.camera_rig.shake(clampf(impact / 30.0, 0.1, 0.7))
+		# Hard hits hurt: your car, the car you hit, or the wall you hit.
+		if impact > 6.0:
+			damage.take((impact - 6.0) * 8.0, "vehicle", global_position)
+			if other and other.has_method("set_mode") and other != self and other.damage:
+				other.damage.take((impact - 6.0) * 8.0, "vehicle", global_position)
+		if impact > 14.0 and other is StaticBody3D:
+			var world2 := get_tree().get_first_node_in_group("level")
+			if world2:
+				world2.damage_facade(hit.get_position(), 3.0, impact / 18.0)
 		if impact > 12.0:
 			vel *= 0.2                       # head-on: stop hard
 		else:
@@ -427,6 +436,19 @@ func _drive_player(delta: float) -> void:
 	_skids(v_s, handbrake, delta)
 	_driving_camera(st)
 
+	# Anything breakable you plough into at speed takes the hit.
+	if absf(speed) > 7.0:
+		var nose2 := global_position + forward() * signf(speed) * length * 0.5
+		var now := Time.get_ticks_msec()
+		for n in get_tree().get_nodes_in_group("damageable"):
+			var d: Damageable = n
+			if d.dead or d.is_facade or d.get_parent() == self or d.get_parent().is_in_group("pedestrians"):
+				continue
+			var flat := Vector2(d.global_position.x - nose2.x, d.global_position.z - nose2.z).length()
+			if flat < 1.8 + d.radius * 0.5 and now - int(d.get_meta("rammed", 0)) > 500:
+				d.set_meta("rammed", now)
+				d.last_hit = nose2
+				d.take(absf(speed) * 6.0, "vehicle", global_position)
 	# Street furniture goes flying.
 	if absf(speed) > 4.0:
 		var front := global_position + forward() * signf(speed) * length * 0.5

@@ -11,7 +11,9 @@ const KEYS := {
 	"sprint": [KEY_SHIFT],
 	"hack": [KEY_F],
 	"hack_alt": [KEY_G],
-	"hack_next": [KEY_TAB],
+	"hack_next": [KEY_T],
+	"target_next": [KEY_TAB],     # lock-on mode: next target
+	"aim_mode": [KEY_L],          # switch cursor aim / lock-on
 	"cam_rotate_left": [KEY_Q],
 	"cam_rotate_right": [KEY_E],
 	"cam_reset": [KEY_HOME],

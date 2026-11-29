@@ -42,6 +42,15 @@ func _ready() -> void:
 	_beacon.position = Vector3(0, 5.85, 0)
 	add_child(_beacon)
 
+	var dmg := Damageable.new()
+	dmg.max_hp = 50.0
+	dmg.radius = 0.6
+	dmg.position = Vector3(0, 3.0, 0)
+	dmg.auto_aim = false
+	dmg.immune.assign(["taser", "melee", "emp"])
+	dmg.handler = self
+	add_child(dmg)
+
 	hackable = Hackable.new()
 	hackable.display_name = "Crossing light"
 	hackable.cooldown = 0.5
@@ -75,7 +84,25 @@ func on_hack(id: String) -> String:
 			return "Crossing light released"
 
 
+var dead := false
+
+
+## Knocked down: the light falls over and stops working for good.
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	dead = true
+	set_state(LightState.GREEN)
+	remove_from_group("stop_lines")
+	if hackable:
+		hackable.queue_free()
+		hackable = null
+	Fx.sparks(self, Vector3(0, 4.6, 0))
+	var tw := create_tween()
+	tw.tween_property(self, "rotation:x", 1.35, 0.5).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+
+
 func force_red(seconds: float) -> void:
+	if dead:
+		return
 	set_state(LightState.RED)
 	_timer = seconds
 

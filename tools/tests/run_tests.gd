@@ -39,6 +39,8 @@ func _run() -> void:
 	await _test_gunplay_and_cover()
 	_test_night()
 	await _test_handling()
+	await _test_lock_on()
+	await _test_breaking_things()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -581,7 +583,7 @@ func _stand_off(target: Vector3, dist: float) -> void:
 
 func _test_weapons() -> void:
 	var w: WeaponController = player.weapons
-	_check(w.owned.size() == 7 and w.WEAPONS.has("smg") and w.WEAPONS.has("shotgun"), "pistol, SMG, shotgun + hacker kit")
+	_check(w.owned.size() == 8 and w.WEAPONS.has("smg") and w.WEAPONS.has("grenade"), "pistol, SMG, shotgun, grenades + hacker kit")
 
 	# Pistol on a pedestrian: they go down for good.
 	var ped: Node3D = get_nodes_in_group("pedestrians")[2]
@@ -968,13 +970,111 @@ func _test_handling() -> void:
 		c.queue_free()
 
 
+# --- Lock-on, grenades, breaching, crashes -----------------------------------------
+
+func _test_lock_on() -> void:
+	var w: WeaponController = player.weapons
+	w.select("pistol")
+	w.mag["pistol"] = 12
+	w.reloading = 0.0
+	_go_near(Vector3(0, 0.3, world.B + world.ROAD_HALF + 2.5))
+	await _frames(3)
+	w.toggle_aim_mode()
+	_check(w.aim_mode == "lock", "L switches to lock-on aiming")
+	await _frames(25)
+	var list: Array = w.lock_candidates()
+	_check(not list.is_empty() and w.has_lock(), "a nearby target is locked automatically (%d in reach)" % list.size())
+	if list.size() > 1:
+		var first := w.lock_target
+		w.cycle_target()
+		_check(w.lock_target != first, "Tab cycles to another target")
+	var target := w.lock_target
+	if target:
+		var hp := target.hp
+		w._cooldown = 0.0
+		w.fire()
+		_check(target.hp < hp or target.dead or target.get_parent().is_in_group("pedestrians"), "shots go to the locked target")
+		_check(w.aim_point.distance_to(target.global_position) < 0.01 or target.dead, "aim follows the lock")
+	w.toggle_aim_mode()
+	_check(w.aim_mode == "cursor" and not w.has_lock(), "L back to cursor aiming")
+
+
+func _test_breaking_things() -> void:
+	# Grenade: thrown, fused, blows.
+	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode in [0, 1] and c.kind == 0)[0]
+	car.set_physics_process(false)
+	var hp: float = car.damage.hp
+	var g: Node3D = load("res://scripts/combat/frag_grenade.gd").new()
+	world.add_child(g)
+	g.launch(car.global_position + Vector3(4, 1, 0), car.global_position + Vector3(1.5, 0, 0))
+	await _seconds(1.6)
+	_check(car.damage.hp < hp - 80.0 or car.damage.dead, "a grenade wrecks a nearby car (%.0f -> %.0f)" % [hp, car.damage.hp])
+
+	# Breaching a building.
+	var b: BuildingData = null
+	for x: BuildingData in world.buildings:
+		if x.craters.is_empty() and x.width > 8.0 and x.use != "house" and not x.breached:
+			b = x
+			break
+	var verts: int = b.row.vertex_count()
+	var blast_at: Vector3 = b.lot * Vector3(0, 0.8, b.front_z() - 1.2)
+	for i in 3:
+		world.explode(blast_at, 6.0, 140.0)
+		await _frames(3)
+	_check(b.breached, "repeated blasts blow a building open (wall hp %.0f)" % b.wall_hp)
+	_go_near(b.lot * Vector3(b.breach_u, 0.3, b.breach_face * (b.depth * 0.5 + 4.0)))
+	var shapes := b.body.get_children().filter(func(c): return c is CollisionShape3D)
+	_check(shapes.size() >= 6, "the blown-open building gets walls with a gap instead of a solid block (%d pieces)" % shapes.size())
+	await _frames(20)
+	var rooms: Node3D = world.scanner.interior_for(b, 0)
+	_check(rooms != null and rooms.visible and not world.scanner.is_open, "its rooms show through the hole")
+	var hole: Vector3 = b.lot * Vector3(b.breach_u, 0.3, b.breach_face * (b.depth * 0.5 - 2.0))
+	_go_near(b.lot * Vector3(b.breach_u, 0.3, b.breach_face * (b.depth * 0.5 + 2.0)))
+	await _frames(3)
+	var kc := KinematicCollision3D.new()
+	var blocked: bool = player.test_move(player.global_transform, hole - player.global_position, kc)
+	_check(not blocked, "you can walk in through the hole")
+	_go_near(hole)
+	await _frames(5)
+	_check(world.inside.inside == b, "walking in switches to the inside view")
+	_go_near(b.lot * Vector3(b.breach_u, 0.3, b.breach_face * (b.depth * 0.5 + 4.0)))
+	await _frames(5)
+	_check(world.inside.inside == null, "walking back out leaves")
+
+	# Cars destroy what they hit hard.
+	var ram := _test_car(0, Vector3(0, 0.05, 160))
+	var lamp: Node3D = get_nodes_in_group("street_lamps").filter(func(l): return l.can_hack())[0]
+	ram.global_position = Vector3(lamp.global_position.x, 0.05, lamp.global_position.z) + Vector3(0, 0, 2.6)
+	ram.rotation = Vector3.ZERO
+	ram.vel = ram.forward() * 16.0
+	ram._drive_player(1.0 / 60.0)
+	_check(not lamp.can_hack(), "ramming a street lamp at speed knocks it out")
+	var light: Node3D = world.lights[1]
+	Damageable.blast(self, light.global_position + Vector3.UP * 2.0, 3.0, 200.0)
+	_check(light.dead and not light.is_in_group("stop_lines"), "a crossing light can be blown down")
+	var self_hp: float = ram.damage.hp
+	var b2: BuildingData = world.buildings[2]
+	var out: Vector3 = b2.lot.basis * Vector3(0, 0, 1)
+	ram.global_position = (b2.lot * Vector3(0, 0, b2.depth * 0.5 + 3.0)) + Vector3(0, 0.05, 0)
+	ram.rotation.y = atan2(out.x, out.z)
+	ram.vel = -out * 22.0
+	var wall_hp: float = b2.wall_hp
+	for i in 20:
+		ram._drive_player(1.0 / 60.0)
+	_check(ram.damage.hp < self_hp, "a hard crash damages your own car")
+	_check(b2.wall_hp < wall_hp, "and the wall you hit")
+	ram.queue_free()
+
+
 func _test_draw_budget() -> void:
 	var meshes := 0
 	for n in world.find_children("*", "MeshInstance3D", true, false):
 		if (n as MeshInstance3D).is_visible_in_tree():
 			meshes += 1
 	print("  info visible mesh instances: ", meshes)
-	_check(meshes < 450, "mesh count stays phone-friendly (%d)" % meshes)
+	# After every test has smashed things and opened interiors the count is
+	# higher than in normal play; the normal-play figure is the info line.
+	_check(meshes < 480, "mesh count stays phone-friendly (%d)" % meshes)
 
 
 # --- helpers -------------------------------------------------------------------

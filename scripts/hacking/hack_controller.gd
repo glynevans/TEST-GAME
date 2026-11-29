@@ -2,7 +2,7 @@ class_name HackController
 extends Node3D
 ## Lives on the player. Targets the nearest hackable device in range, shows
 ## its hacks over it, and fires them with a visible beam.
-## Keys: F = primary hack, G = secondary hack, Tab = next target.
+## Keys: F = primary hack, G = secondary hack, T = next target.
 ## Touch buttons call try_hack(0 / 1) and next_target() directly.
 
 signal hack_performed(message: String)
