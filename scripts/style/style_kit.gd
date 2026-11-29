@@ -151,6 +151,20 @@ static func update_reveals(rects: Array[Vector4], cuts: Array[float]) -> void:
 		m.set_shader_parameter("reveal_count", mini(rects.size(), 8))
 
 
+## A burnt copy of a mesh made by Builder (wrecks).
+static func scorched(mesh: ArrayMesh) -> ArrayMesh:
+	var arrays := mesh.surface_get_arrays(0)
+	var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+	for i in cols.size():
+		var c := cols[i]
+		var g := (c.r + c.g + c.b) / 3.0
+		cols[i] = Color(g * 0.25 + 0.02, g * 0.22 + 0.02, g * 0.22 + 0.02, 0.0)
+	arrays[Mesh.ARRAY_COLOR] = cols
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return out
+
+
 static func instance(mesh: Mesh, building := false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh

@@ -15,6 +15,8 @@ var _panic_left := 0.0
 var _visual: Node3D
 var _alert: Label3D
 var _t := 0.0
+var _down_left := 0.0      # knocked down: seconds until they get up (INF = stays down)
+var _dmg: Damageable
 
 
 func _ready() -> void:
@@ -37,6 +39,13 @@ func _ready() -> void:
 	_alert.position = Vector3(0, 2.5, 0)
 	_alert.visible = false
 	add_child(_alert)
+
+	_dmg = Damageable.new()
+	_dmg.max_hp = 30.0
+	_dmg.radius = 0.55
+	_dmg.position = Vector3(0, 1.0, 0)
+	_dmg.handler = self
+	add_child(_dmg)
 
 	var hackable := Hackable.new()
 	hackable.display_name = "Pedestrian's phone"
@@ -66,8 +75,50 @@ func on_hack(id: String) -> String:
 	return "Ringtone BLAST: they bolt"
 
 
+func on_damaged(_amount: float, kind: String, from: Vector3) -> void:
+	if kind in ["taser", "melee"]:
+		knock_down(5.0)
+	elif kind in ["explosion", "vehicle"]:
+		knock_down(6.0)
+	else:
+		panic_from(from, 99.0)
+
+
+## Shot (or blown up) and out of health: down for good. Stylised, no gore.
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	knock_down(INF)
+	var session := Session.of(self)
+	if session:
+		session.add_heat(1.5)
+	for ped in get_tree().get_nodes_in_group("pedestrians"):
+		if ped != self:
+			ped.panic_from(global_position, 25.0)
+
+
+func is_down() -> bool:
+	return _down_left > 0.0
+
+
+## Voxel tumble onto the pavement.
+func knock_down(seconds: float) -> void:
+	_down_left = seconds
+	_alert.visible = false
+	var tw := create_tween().set_parallel()
+	tw.tween_property(_visual, "rotation:x", -PI * 0.5, 0.25)
+	tw.tween_property(_visual, "position:y", 0.25, 0.25)
+	if seconds == INF:
+		remove_from_group("pedestrians")
+		for c in get_children():
+			if c is Hackable:
+				c.queue_free()
+		# Fade out of the world after a while.
+		get_tree().create_timer(30.0).timeout.connect(queue_free)
+
+
 ## Run away if `source` is within `radius` metres.
 func panic_from(source: Vector3, radius: float) -> void:
+	if _down_left > 0.0:
+		return
 	if source.distance_to(global_position) > radius:
 		return
 	_panic_left = randf_range(4.0, 6.0)
@@ -86,6 +137,15 @@ func _forward() -> Vector3:
 
 func _process(delta: float) -> void:
 	if world == null:
+		return
+	if _down_left > 0.0:
+		_down_left -= delta
+		if _down_left <= 0.0:
+			# Back on their feet, and off they run.
+			var tw := create_tween().set_parallel()
+			tw.tween_property(_visual, "rotation:x", 0.0, 0.3)
+			_dmg.hp = _dmg.max_hp
+			panic_from(global_position - _forward(), 99.0)
 		return
 	var speed := WALK_SPEED
 	if _panic_left > 0.0:

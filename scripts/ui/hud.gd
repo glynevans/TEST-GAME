@@ -89,6 +89,7 @@ func _ready() -> void:
 	else:
 		_tips = ["WASD move, Shift sprint. F / G hack, Tab next target.",
 			"X opens the scanner (U upgrades it). Q / E or right-drag turns the view.",
+			"Left-click shoots where the mouse points. 1-7 or Z switches weapon.",
 			"C: steal a car, go into a building, get out."]
 
 
@@ -127,6 +128,9 @@ func bind(world: Node) -> void:
 	_session.message.connect(push_message)
 	if world.player and world.player.hack:
 		world.player.hack.hack_performed.connect(push_message)
+	if world.player and world.player.weapons:
+		world.player.weapons.changed.connect(set_weapon)
+		set_weapon(world.player.weapons.label())
 	# Pre-sample the road loop for the radar.
 	var n := 96
 	for i in n:

@@ -231,6 +231,15 @@ func _set_power(on: bool) -> void:
 	tw.tween_property(_sun, "light_energy", 1.7 if on else 0.7, 0.6)
 
 
+## A burnt patch on the ground where something blew up.
+func scorch(at: Vector3) -> void:
+	var mark := StyleKit.box(Vector3(4.0, 0.03, 4.0), Color("1c1a22"), 0.0, false)
+	mark.position = Vector3(at.x, 0.06, at.z)
+	mark.rotation.y = rng.randf() * TAU
+	mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mark)
+
+
 ## A building's burglar alarm goes off: heat, chaos, people scatter.
 func trigger_alarm(b: BuildingData) -> void:
 	session.add_heat(1.5)
@@ -573,11 +582,9 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 
 	var glass_size := Vector3(w - 1.6, 2.1, 0.12)
 	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
-	# Some shops are closed: their Entrance node draws the roller shutter.
+	# Some shops are closed. The Entrance node draws the shutter and the
+	# shopfront glass (so the glass can be shot out).
 	b.shuttered = rng.randf() < 0.2 and b.use != "bank"
-	if not b.shuttered:
-		lit.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.05)), glass_size,
-			StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SHOPFRONT)
 	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
 
 	# Cash machines: always at a bank, sometimes elsewhere.

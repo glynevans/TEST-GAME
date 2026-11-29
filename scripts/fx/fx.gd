@@ -53,3 +53,54 @@ static func alert_label(text: String, tint: Color) -> Label3D:
 	l.modulate = tint
 	l.outline_modulate = StyleKit.color("ink")
 	return l
+
+
+## Chunky voxel debris burst in the colour of whatever broke.
+static func debris(parent: Node3D, pos: Vector3, tint: Color, amount := 18, size := 0.35, power := 7.0) -> void:
+	var p := _particles(parent, pos, tint, 0.0, amount, 2.2, size)
+	p.one_shot = true
+	p.explosiveness = 0.95
+	p.direction = Vector3.UP
+	p.spread = 80.0
+	p.initial_velocity_min = power * 0.5
+	p.initial_velocity_max = power
+	p.gravity = Vector3(0, -18, 0)
+	p.angular_velocity_min = -360.0
+	p.angular_velocity_max = 360.0
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.3
+	p.emitting = true
+	p.finished.connect(p.queue_free)
+
+
+## Fireball + smoke + debris. Returns nothing; everything frees itself.
+static func explosion(parent: Node3D, pos: Vector3, tint := Color("2a2a2a")) -> void:
+	var fire := _particles(parent, pos, Color("ff8c42"), 1.0, 26, 0.7, 0.6)
+	fire.one_shot = true
+	fire.explosiveness = 1.0
+	fire.direction = Vector3.UP
+	fire.spread = 180.0
+	fire.initial_velocity_min = 4.0
+	fire.initial_velocity_max = 9.0
+	fire.gravity = Vector3(0, 2, 0)
+	fire.scale_amount_min = 0.8
+	fire.scale_amount_max = 2.2
+	fire.emitting = true
+	fire.finished.connect(fire.queue_free)
+	debris(parent, pos, tint, 24, 0.45, 10.0)
+	sparks(parent, pos, Color("ffd23f"))
+
+
+## Looping smoke or flames (attach to a burning car). Returns the emitter.
+static func plume(parent: Node3D, pos: Vector3, flames: bool) -> CPUParticles3D:
+	var p := _particles(parent, pos, Color("ff6a2a") if flames else Color("6f6a7d"), 1.0 if flames else 0.0,
+		14 if flames else 10, 1.0 if flames else 2.0, 0.35 if flames else 0.55)
+	p.direction = Vector3.UP
+	p.spread = 15.0
+	p.initial_velocity_min = 1.5
+	p.initial_velocity_max = 3.0
+	p.gravity = Vector3(0, 1.5, 0)
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.5
+	p.emitting = true
+	return p

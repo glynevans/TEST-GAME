@@ -14,6 +14,7 @@ var _visual: Node3D
 var _parts := {}
 var _walk_phase := 0.0
 var hack: HackController
+var weapons: WeaponController
 ## The car being driven, or null on foot.
 var vehicle: Node3D
 var _collision: CollisionShape3D
@@ -41,6 +42,10 @@ func _ready() -> void:
 	hack.name = "HackController"
 	hack.position.y = 0.0
 	add_child(hack)
+
+	weapons = WeaponController.new()
+	weapons.name = "Weapons"
+	add_child(weapons)
 
 
 func _build_body() -> void:

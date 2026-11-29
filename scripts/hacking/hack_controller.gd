@@ -10,6 +10,7 @@ signal target_changed(target: Hackable)
 
 @export var hack_range := 18.0
 @export var beam_time := 0.35
+const TAGGED_RANGE := 80.0
 
 var current: Hackable
 var _marker: Label3D
@@ -80,7 +81,9 @@ func candidates() -> Array[Hackable]:
 	var me := global_position
 	for node in get_tree().get_nodes_in_group("hackable"):
 		var h := node as Hackable
-		if h and h.is_visible_in_tree() and h.global_position.distance_squared_to(me) <= hack_range * hack_range:
+		# Paint-gun tagged devices can be hacked from much further away.
+		var reach := TAGGED_RANGE if h and h.is_in_group("tagged") else hack_range
+		if h and h.is_visible_in_tree() and h.global_position.distance_squared_to(me) <= reach * reach:
 			found.append(h)
 	# Prefer what you're facing: distance counts double for things behind you.
 	var facing := Vector3.ZERO

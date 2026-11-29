@@ -34,6 +34,7 @@ func _run() -> void:
 	await _test_doors_and_inside()
 	await _test_building_systems()
 	await _test_car_theft()
+	await _test_weapons()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -555,6 +556,111 @@ func _test_car_theft() -> void:
 	ic.try_use()
 	var bus: Node3D = get_nodes_in_group("cars").filter(func(c): return c.kind == 2)[0]
 	_check(not bus.can_steal(), "buses are too big to steal")
+
+
+# --- Stage 3d: weapons and destruction ------------------------------------------
+
+## Point the player at `target` and pull the trigger once with `weapon`.
+func _shoot(weapon: String, target: Vector3) -> void:
+	var w: WeaponController = player.weapons
+	w.select(weapon)
+	w._cooldown = 0.0
+	w.fire(target)
+
+
+func _stand_off(target: Vector3, dist: float) -> void:
+	var away := Vector3(1, 0, 0.3).normalized()
+	_go_near(target + away * dist)
+	await _frames(3)
+
+
+func _test_weapons() -> void:
+	var w: WeaponController = player.weapons
+	_check(w.owned.size() == 7 and w.WEAPONS.has("smg") and w.WEAPONS.has("shotgun"), "pistol, SMG, shotgun + hacker kit")
+
+	# Pistol on a pedestrian: they go down for good.
+	var ped: Node3D = get_nodes_in_group("pedestrians")[2]
+	ped.set_process(false)
+	# Stand on the same pavement, a few metres along from them.
+	_go_near(world.loop_offset(ped.s + 6.0, ped.side))
+	await _frames(4)
+	var heat := session.heat
+	var ammo_before: int = w.ammo["pistol"]
+	for i in 3:
+		_shoot("pistol", ped.global_position + Vector3.UP)
+	_check(w.ammo["pistol"] == ammo_before - 3, "the pistol uses ammo (%d left)" % w.ammo["pistol"])
+	_check(ped.is_down() and not ped.is_in_group("pedestrians"), "shot pedestrians drop and stay down (hp %s, player y %.2f, vehicle %s, coll off %s, floor %s)" % [ped._dmg.hp, player.global_position.y, player.vehicle, player._collision.disabled, player.is_on_floor()])
+	_check(session.heat > heat + 1.0, "gunfire brings heat")
+
+	# Taser: knocked down, then back up.
+	var ped2: Node3D = get_nodes_in_group("pedestrians")[3]
+	ped2.set_process(false)
+	_go_near(world.loop_offset(ped2.s + 4.0, ped2.side))
+	await _frames(4)
+	_shoot("taser", ped2.global_position + Vector3.UP)
+	_check(ped2.is_down() and ped2.is_in_group("pedestrians"), "taser knocks someone down without killing")
+	ped2.set_process(true)
+	await _seconds(5.5)
+	_check(not ped2.is_down(), "tased people get back up")
+
+	# Shotgun a car until it blows.
+	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode == 0 and c.kind == 0)[0]
+	car.set_physics_process(false)
+	await _stand_off(car.global_position, 7.0)
+	var chaos := session.chaos
+	var dmg: Damageable = car.damage
+	for i in 10:
+		_shoot("shotgun", car.global_position + Vector3.UP)
+		if dmg.dead:
+			break
+	_check(car.get("_smoke_plume") != null, "a damaged car smokes")
+	_check(dmg.dead and car.mode == 5, "enough damage and the car explodes into a wreck")
+	_check(session.chaos >= chaos + 30, "explosions add chaos")
+	_check(not car.can_steal() and car.hack_actions().is_empty(), "wrecks can't be stolen or hacked")
+
+	# Shopfront glass.
+	var shop := _first(func(b): return b.is_shop() and b.use != "bank" and not b.shuttered and not b.window_open)
+	var front := _entrance_of(shop)
+	shop.alarm_armed = false
+	await _stand_off(front.global_position + front.global_basis * Vector3(0, 1.4, -5.0), 0.1)
+	_shoot("pistol", front.global_position + Vector3.UP * 1.4)
+	_check(shop.window_open and not front._glass.visible, "shooting the shopfront shatters the glass and opens a way in")
+
+	# Street lamp.
+	var lamp: Node3D = get_nodes_in_group("street_lamps").filter(func(l): return l.can_hack())[0]
+	await _stand_off(lamp.global_position, 3.0)
+	var head_y: float = lamp._head.position.y
+	w.select("pistol")
+	for i in 3:
+		w._cooldown = 0.0
+		w._hit_scan(lamp.global_position + Vector3(2, 5.1, 0), Vector3(-1, 0, 0), w.WEAPONS["pistol"], 34.0)
+	await _frames(40)
+	_check(not lamp.can_hack() and lamp._head.position.y < head_y - 1.0, "shot-out lamps go dark and the head drops")
+
+	# EMP grenade.
+	var target_car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode == 0)[0]
+	var g: Node3D = load("res://scripts/combat/emp_grenade.gd").new()
+	world.add_child(g)
+	g.launch(target_car.global_position + Vector3(0, 1, 3), target_car.global_position)
+	await _seconds(1.2)
+	_check(target_car.mode == 1, "EMP stalls cars in range")
+
+	# Paint gun tags a hackable for long-range hacking.
+	var atm: Node3D = _nodes_with_script("res://scripts/devices/cash_machine.gd")[1]
+	await _stand_off(atm.global_position, 25.0)
+	w.select("paint")
+	w._hit_scan(atm.global_position + atm.global_basis * Vector3(0, 1.3, -3.0), atm.global_basis * Vector3(0, 0, 1), w.WEAPONS["paint"], 0.0)
+	await _frames(15)
+	var tagged := get_nodes_in_group("tagged")
+	_check(not tagged.is_empty(), "paint gun tags a device")
+	var reachable: bool = player.hack.candidates().any(func(h): return h.is_in_group("tagged"))
+	_check(reachable, "tagged devices can be hacked from far away")
+
+	# Out of ammo.
+	w.ammo["shotgun"] = 0
+	w._cooldown = 0.0
+	w.select("shotgun")
+	_check(not w.fire(), "no ammo, no shot")
 
 
 func _test_draw_budget() -> void:

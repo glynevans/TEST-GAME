@@ -11,6 +11,8 @@ var _shutter: MeshInstance3D
 var _shutter_size := Vector3.ONE
 var _bell_label: Label3D
 var _bell_left := 0.0
+var _glass: MeshInstance3D
+var _leaf: MeshInstance3D
 
 
 func _ready() -> void:
@@ -21,9 +23,34 @@ func _ready() -> void:
 		_door = Node3D.new()
 		_door.position = Vector3(-DOOR.x * 0.5, 0, -0.06)
 		add_child(_door)
-		var leaf := StyleKit.box(DOOR, col, 0.0, true, StyleKit.Tile.FRONT_DOOR)
-		leaf.position = Vector3(DOOR.x * 0.5, DOOR.y * 0.5 + 0.1, 0)
-		_door.add_child(leaf)
+		_leaf = StyleKit.box(DOOR, col, 0.0, true, StyleKit.Tile.FRONT_DOOR)
+		_leaf.position = Vector3(DOOR.x * 0.5, DOOR.y * 0.5 + 0.1, 0)
+		_door.add_child(_leaf)
+	if building.is_shop() and not _uses_door():
+		# Shopfront glass lives here (not in the row mesh) so it can shatter.
+		var glass_size := Vector3(building.width - 1.6, 2.1, 0.12)
+		if building.shuttered:
+			_glass = StyleKit.box(glass_size, StyleKit.color("window_dark"), 0.0, true, StyleKit.Tile.SHOPFRONT)
+		else:
+			_glass = StyleKit.box(glass_size, StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SHOPFRONT)
+			if world and world.get("_lit_meshes") != null:
+				world._lit_meshes.append(_glass)
+		_glass.position = Vector3(0, 1.4, -0.05)
+		add_child(_glass)
+	var dmg := Damageable.new()
+	dmg.handler = self
+	dmg.immune.assign(["taser", "melee", "emp"])
+	if _uses_door():
+		dmg.max_hp = 40.0
+		dmg.position = Vector3(0, 1.25, -0.06)
+		dmg.box_half = Vector3(0.65, 1.15, 0.2)
+		dmg.radius = 1.2
+	else:
+		dmg.max_hp = 12.0
+		dmg.position = Vector3(0, 1.4, -0.05)
+		dmg.box_half = Vector3(building.width * 0.5 - 0.8, 1.05, 0.2)
+		dmg.radius = 1.5
+	add_child(dmg)
 	if building.is_shop():
 		_shutter_size = Vector3(building.width - 1.6, 2.1, 0.12)
 		var tagged := building.seed % 3 != 0
@@ -82,6 +109,27 @@ func on_hack(id: String) -> String:
 				ped.panic_from(global_position, 6.0)
 			return "Shutter slammed down"
 	return ""
+
+
+## Shot or blown in: the door or the shopfront glass is gone, and the way
+## in is open. Breaking in with the alarm armed sets it off.
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	if _leaf:
+		Fx.debris(self, Vector3(0, 1.2, -0.2), _leaf_colour(), 16, 0.3, 6.0)
+		_door.visible = false
+		building.locked = false
+	if _glass:
+		Fx.debris(self, Vector3(0, 1.4, -0.2), Color("bfe9ff"), 24, 0.18, 6.0)
+		_glass.visible = false
+		if world and world.get("_lit_meshes") != null:
+			world._lit_meshes.erase(_glass)
+		building.window_open = true
+	if building.alarm_armed and world:
+		world.trigger_alarm(building)
+
+
+func _leaf_colour() -> Color:
+	return Color("1a1024") if building.use == "house" else Color("2b4a5c")
 
 
 ## Door swings open while someone is inside or it's unlocked.

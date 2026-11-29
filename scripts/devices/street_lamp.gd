@@ -14,6 +14,14 @@ func _ready() -> void:
 	_head = StyleKit.box(HEAD, StyleKit.color("lamp"), 1.0)
 	_head.position = Vector3(0, 5.1, 0)
 	add_child(_head)
+	var dmg := Damageable.new()
+	dmg.max_hp = 15.0
+	dmg.radius = 0.5
+	dmg.position = Vector3(0, 5.1, 0)
+	dmg.immune.assign(["taser", "melee"])
+	dmg.handler = self
+	add_child(dmg)
+
 	var hackable := Hackable.new()
 	hackable.display_name = "Street lamp"
 	hackable.handler = self
@@ -36,6 +44,20 @@ func on_hack(_id: String) -> String:
 	for ped in get_tree().get_nodes_in_group("pedestrians"):
 		ped.panic_from(global_position, 8.0)
 	return "Street lamp overloaded"
+
+
+func on_damaged(_amount: float, kind: String, _from: Vector3) -> void:
+	if kind == "emp" and can_hack():
+		on_hack("overload")
+
+
+## Shot out: the lamp head drops to the pavement in a shower of sparks.
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	_broken_left = INF
+	_apply()
+	Fx.sparks(self, _head.position)
+	var tw := create_tween()
+	tw.tween_property(_head, "position:y", 0.2, 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 
 
 func set_power(on: bool) -> void:

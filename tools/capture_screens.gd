@@ -126,6 +126,39 @@ func _run() -> void:
 	await _frames(70)
 	Input.action_release("move_forward")
 	_save("13_driving_hud")
+	if player.vehicle:
+		world.inside.try_use()
+
+	# Weapons: shotgun a car until it blows, then shoot out a shopfront.
+	var w: WeaponController = player.weapons
+	var target: Node3D = null
+	for c in get_nodes_in_group("cars"):
+		if c.mode == 0 and c.kind == 0:
+			target = c
+			break
+	target.set_physics_process(false)
+	# Stand beside the car on the road, and look from the far side of it.
+	var side: Vector3 = target.global_basis.x
+	player.global_position = target.global_position + side * 7.0 + Vector3(0, 0.3, 0)
+	player.reset_physics_interpolation()
+	var look := -side
+	await _view(rad_to_deg(atan2(-look.x, -look.z)) + 35.0, -50.0, 24.0)
+	w.select("shotgun")
+	for i in 6:
+		w._cooldown = 0.0
+		w.fire(target.global_position + Vector3.UP)
+		await _frames(4)
+	_save("14_car_smoking")
+	for i in 6:
+		if target.damage.dead:
+			break
+		w._cooldown = 0.0
+		w.fire(target.global_position + Vector3.UP)
+		await _frames(2)
+	await _frames(6)
+	_save("15_explosion")
+	await _frames(90)
+	_save("16_wreck")
 	quit(0)
 
 

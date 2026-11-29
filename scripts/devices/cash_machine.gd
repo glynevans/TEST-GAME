@@ -23,6 +23,14 @@ func _ready() -> void:
 	_screen = StyleKit.box(SCREEN, Color("4cc9f0"), 0.6)
 	_screen.position = Vector3(0, 1.55, -0.17)
 	add_child(_screen)
+	var dmg := Damageable.new()
+	dmg.max_hp = 40.0
+	dmg.radius = 0.7
+	dmg.position = Vector3(0, 1.3, 0)
+	dmg.immune.assign(["taser", "melee"])
+	dmg.handler = self
+	add_child(dmg)
+
 	var hackable := Hackable.new()
 	hackable.display_name = "Cash machine"
 	hackable.cooldown = 1.5
@@ -61,6 +69,13 @@ func on_hack(id: String) -> String:
 	for ped in get_tree().get_nodes_in_group("pedestrians"):
 		ped.panic_from(global_position, 14.0)
 	return "JACKPOT! cash everywhere"
+
+
+## Shot open: whatever's left sprays out, and the alarm goes.
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	if cash_left > 0:
+		on_hack("jackpot")
+	Fx.sparks(self, Vector3(0, 1.4, -0.2))
 
 
 func _process(delta: float) -> void:

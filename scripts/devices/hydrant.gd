@@ -17,6 +17,14 @@ func _ready() -> void:
 	b.box(Transform3D(Basis(), Vector3(0, 0.95, 0)), Vector3(0.3, 0.2, 0.3), Color("b71c1c"))
 	b.box(Transform3D(Basis(), Vector3(0, 0.55, 0)), Vector3(0.75, 0.15, 0.15), Color("b71c1c"))
 	b.flush_to(self, "Body")
+	var dmg := Damageable.new()
+	dmg.max_hp = 25.0
+	dmg.radius = 0.5
+	dmg.position = Vector3(0, 0.6, 0)
+	dmg.immune.assign(["taser", "emp"])
+	dmg.handler = self
+	add_child(dmg)
+
 	var hackable := Hackable.new()
 	hackable.display_name = "Fire hydrant"
 	hackable.cooldown = 2.0
@@ -41,6 +49,11 @@ func on_hack(_id: String) -> String:
 	for ped in get_tree().get_nodes_in_group("pedestrians"):
 		ped.panic_from(global_position, 10.0)
 	return "Hydrant BURST: street flooded"
+
+
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	on_hack("burst")
+	_left = 30.0
 
 
 func _process(delta: float) -> void:

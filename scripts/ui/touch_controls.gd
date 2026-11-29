@@ -49,6 +49,8 @@ func _buttons() -> Dictionary:
 		"rot_l": [Vector2(s.x - 250, 80), 42.0],
 		"rot_r": [Vector2(s.x - 140, 80), 42.0],
 		"scan": [Vector2(s.x - 360, 80), 42.0],
+		"fire": [Vector2(s.x - 480, s.y - 170), 64.0],
+		"weapon": [Vector2(s.x - 480, s.y - 330), 38.0],
 	}
 	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
 		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
@@ -95,7 +97,10 @@ func _touch_down(index: int, pos: Vector2) -> void:
 	var id := _button_at(pos)
 	if id != "":
 		_pressed[id] = index
-		_fire(id)
+		if id == "fire":
+			_world.player.weapons.set_trigger(true)
+		else:
+			_fire(id)
 	elif pos.x < _size().x * 0.45 and _stick_index == -1:
 		_stick_index = index
 		_stick_origin = pos
@@ -113,6 +118,8 @@ func _touch_up(index: int) -> void:
 	for id: String in _pressed.keys():
 		if _pressed[id] == index:
 			_pressed.erase(id)
+			if id == "fire" and _world:
+				_world.player.weapons.set_trigger(false)
 	_cam_touches.erase(index)
 	_pinch_dist = _pinch_distance()
 	_pad.queue_redraw()
@@ -190,6 +197,8 @@ func _fire(id: String) -> void:
 			_world.inside.change_floor(-1)
 		"use":
 			_world.inside.try_use()
+		"weapon":
+			_world.player.weapons.next_weapon()
 
 
 func _process(_delta: float) -> void:
@@ -245,6 +254,10 @@ func _on_draw() -> void:
 				text = "DN"
 			"use":
 				text = "USE"
+			"fire":
+				text = "FIRE"
+			"weapon":
+				text = "WPN"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)

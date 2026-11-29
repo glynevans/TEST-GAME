@@ -31,6 +31,12 @@ var _yaw_node: Node3D
 var _pitch_node: Node3D
 var camera: Camera3D
 var _dragging := false
+var _trauma := 0.0
+
+
+## Kick the camera (explosions, crashes). 0..1, decays quickly.
+func shake(amount: float) -> void:
+	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
 func _ready() -> void:
@@ -119,6 +125,9 @@ func _process(delta: float) -> void:
 	yaw = lerpf(yaw, target_yaw, t_turn)
 	pitch = lerpf(pitch, target_pitch, t_turn)
 	camera.size = lerpf(camera.size, target_zoom, t_turn)
+	_trauma = maxf(0.0, _trauma - delta * 1.6)
+	var s := _trauma * _trauma * 0.9
+	camera.position = Vector3(randf_range(-s, s), randf_range(-s, s), distance)
 	_apply()
 
 

@@ -9,7 +9,7 @@ extends AnimatableBody3D
 ## it's left PARKED.
 
 enum Kind { CAR, CAB, BUS }
-enum Mode { DRIVE, STALLED, RUNAWAY, PLAYER, PARKED }
+enum Mode { DRIVE, STALLED, RUNAWAY, PLAYER, PARKED, WRECK }
 
 const PedScript := preload("res://scripts/npc/pedestrian.gd")
 const TOP_SPEED := 24.0
@@ -34,6 +34,9 @@ var _smoke: CPUParticles3D
 var unlocked := false      # hacked open: stealing it is quiet
 var has_driver := true
 var _bumped := 0.0         # cooldown so one crash counts once
+var damage: Damageable
+var _smoke_plume: CPUParticles3D
+var _fire_plume: CPUParticles3D
 
 
 func _ready() -> void:
@@ -44,6 +47,13 @@ func _ready() -> void:
 	agent = RoadLaneAgent.new()
 	agent.name = "RoadLaneAgent"
 	add_child(agent)
+
+	damage = Damageable.new()
+	damage.max_hp = 240.0 if kind == Kind.BUS else 100.0
+	damage.radius = 2.2 if kind != Kind.BUS else 3.0
+	damage.position = Vector3(0, 1.0, 0)
+	damage.handler = self
+	add_child(damage)
 
 	var hackable := Hackable.new()
 	hackable.display_name = ["Car", "Black cab", "Bus"][kind]
@@ -116,7 +126,7 @@ func place_on_road(pos: Vector3) -> bool:
 
 
 func hack_actions() -> Array:
-	if mode == Mode.PLAYER or mode == Mode.PARKED:
+	if mode == Mode.PLAYER or mode == Mode.PARKED or mode == Mode.WRECK:
 		return []
 	if mode != Mode.DRIVE:
 		if not unlocked and kind != Kind.BUS:
@@ -160,7 +170,48 @@ func is_stalled() -> bool:
 
 ## Can the player take this car right now? Buses are too big to nick.
 func can_steal() -> bool:
-	return kind != Kind.BUS and mode != Mode.PLAYER and (speed < 4.0 or mode == Mode.PARKED)
+	return kind != Kind.BUS and mode != Mode.PLAYER and mode != Mode.WRECK and (speed < 4.0 or mode == Mode.PARKED)
+
+
+func on_damaged(_amount: float, kind_of: String, _from: Vector3) -> void:
+	if kind_of == "emp" and mode == Mode.DRIVE:
+		speed = 0.0
+		set_mode(Mode.STALLED, 8.0)
+	var f := damage.fraction()
+	if f < 0.55 and _smoke_plume == null:
+		_smoke_plume = Fx.plume(self, Vector3(0, 1.4, -length * 0.4), false)
+	if f < 0.25 and _fire_plume == null:
+		_fire_plume = Fx.plume(self, Vector3(0, 1.2, -length * 0.4), true)
+
+
+func on_destroyed(_kind: String, _from: Vector3) -> void:
+	var world := get_tree().get_first_node_in_group("level")
+	var at := global_position + Vector3.UP * 1.0
+	Fx.explosion(get_parent(), at, tint)
+	if world:
+		var player = world.player
+		if player.vehicle == self:
+			player.exit_vehicle()
+			world.camera_rig.target_zoom = 34.0
+		world.camera_rig.shake(0.8)
+		world.scorch(global_position)
+	mode = Mode.WRECK
+	speed = 0.0
+	_set_hazards(false)
+	agent.unassign_lane()
+	var body := get_node_or_null("Body") as MeshInstance3D
+	if body:
+		body.mesh = StyleKit.scorched(body.mesh)
+		StyleKit.use_player_material(self, false)
+	if _smoke_plume == null:
+		_smoke_plume = Fx.plume(self, Vector3(0, 1.4, 0), false)
+	var session := Session.of(self)
+	if session:
+		session.add_heat(1.0)
+		session.add_chaos(30)
+		session.say("BOOM. %s destroyed" % ["Car", "Cab", "Bus"][kind])
+	# Chain reactions: nearby things take the blast.
+	Damageable.blast(get_tree(), at, 6.0, 70.0)
 
 
 ## The player takes the car. Returns the log line.
@@ -221,7 +272,7 @@ func _physics_process(delta: float) -> void:
 	if mode == Mode.PLAYER:
 		_drive_player(delta)
 		return
-	if mode == Mode.PARKED:
+	if mode == Mode.PARKED or mode == Mode.WRECK:
 		return
 	if not is_instance_valid(agent.current_lane):
 		if agent.assign_nearest_lane() != OK:
@@ -284,10 +335,18 @@ func _drive_player(delta: float) -> void:
 			_puff_smoke()
 		speed *= -0.25
 	global_position.y = 0.05
-	# People dive out of the way.
+	# People dive out of the way, or don't make it.
 	if absf(speed) > 5.0:
+		var nose := global_position + forward() * signf(speed) * length * 0.5
 		for ped in get_tree().get_nodes_in_group("pedestrians"):
-			if ped.global_position.distance_to(global_position + forward() * 3.0) < 4.0:
+			var d: float = ped.global_position.distance_to(nose)
+			if d < 1.4 and not ped.is_down():
+				ped._dmg.take(absf(speed) * 3.0, "vehicle", global_position)
+				var session := Session.of(self)
+				if session:
+					session.add_heat(0.6)
+					session.add_chaos(8)
+			elif d < 6.0:
 				ped.panic_from(global_position, 8.0)
 
 
