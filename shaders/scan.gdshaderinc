@@ -13,8 +13,8 @@ const vec3 SCAN_CYAN = vec3(0.35, 0.95, 1.0);
 
 // Single buildings shown open regardless of the scanner: one you're inside,
 // or one whose smart glass you cleared. Rect = world (min x, min z, max x, max z).
-uniform vec4 reveal_rects[4];
-uniform float reveal_cuts[4];
+uniform vec4 reveal_rects[8];
+uniform float reveal_cuts[8];
 uniform int reveal_count = 0;
 
 // 0 = draw normally, 1 = ghost, 2 = cut away

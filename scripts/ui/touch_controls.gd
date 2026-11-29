@@ -244,7 +244,7 @@ func _on_draw() -> void:
 			"floor_down":
 				text = "DN"
 			"use":
-				text = "IN" if _world.inside.inside == null else "OUT"
+				text = "USE"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)

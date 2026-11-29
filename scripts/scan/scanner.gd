@@ -147,7 +147,8 @@ func change_floor(delta: int) -> void:
 	_apply_shader()
 
 
-## Open one building up for `seconds` without the scanner (smart glass).
+## Let the scanner see into one building for `seconds`, even at level 1
+## (smart glass cleared). Interiors still only show while scanning.
 func reveal(b: BuildingData, seconds: float) -> void:
 	_reveals[b.index] = seconds
 	_refresh_left = 0.0
@@ -172,20 +173,18 @@ func set_inside(b: BuildingData, floor_i := 0) -> void:
 
 
 func _apply_shader() -> void:
-	StyleKit.update_scan(is_open and level() >= 2, _player_pos(), radius(), cut_height())
+	# Only buildings whose rooms are actually loaded get opened up, so you
+	# never see an empty shell. The old radius-based cut is off.
+	StyleKit.update_scan(false, _player_pos(), radius(), cut_height())
 	var rects: Array[Vector4] = []
 	var cuts: Array[float] = []
-	if inside:
-		rects.append(_footprint(inside))
-		cuts.append(BuildingData.floor_top(inside_floor) - 0.25)
-	for idx: int in _reveals:
-		if rects.size() >= 4:
-			break
-		var b: BuildingData = world.buildings[idx]
-		if b == inside:
+	for key: String in _interiors:
+		var node: Node3D = _interiors[key]
+		if not node.visible or rects.size() >= 8:
 			continue
+		var b: BuildingData = world.buildings[node.get_meta("building")]
 		rects.append(_footprint(b))
-		cuts.append(BuildingData.floor_top(0) - 0.25)
+		cuts.append(BuildingData.floor_top(node.get_meta("floor")) - 0.25)
 	StyleKit.update_reveals(rects, cuts)
 
 
@@ -218,7 +217,7 @@ func _process(delta: float) -> void:
 		_reveals.erase(idx)
 		_refresh_left = 0.0
 
-	if not is_open and _reveals.is_empty() and inside == null:
+	if not is_open and inside == null:
 		# Free interiors a while after closing, to give memory back.
 		_closed_for += delta
 		if _closed_for > 10.0 and not _interiors.is_empty():
@@ -260,8 +259,10 @@ func _wanted() -> Dictionary:
 	var wanted := {}
 	if inside:
 		wanted["%d:%d" % [inside.index, inside_floor]] = true
-	for idx: int in _reveals:
-		wanted["%d:0" % idx] = true
+	# Cleared smart glass only helps while you're scanning.
+	if is_open:
+		for idx: int in _reveals:
+			wanted["%d:0" % idx] = true
 	if is_open and level() >= 2:
 		for entry in _nearby_buildings().slice(0, MAX_INTERIORS):
 			var b: BuildingData = world.buildings[entry[1]]

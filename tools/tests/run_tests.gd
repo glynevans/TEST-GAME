@@ -33,6 +33,7 @@ func _run() -> void:
 	await _test_scanner()
 	await _test_doors_and_inside()
 	await _test_building_systems()
+	await _test_car_theft()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -320,7 +321,7 @@ func _test_scanner() -> void:
 
 	sc.set_open(true)
 	await _frames(20)
-	_check(sc.visible_interiors().is_empty(), "level 1: still no interiors")
+	_check(sc.visible_interiors().is_empty(), "level 1: still no interiors %s inside=%s" % [sc._interiors.keys(), sc.inside])
 	var markers := sc._markers.filter(func(m): return m.visible).size()
 	_check(markers > 0, "level 1: hackables marked through walls (%d)" % markers)
 
@@ -332,7 +333,7 @@ func _test_scanner() -> void:
 	var shown := sc.visible_interiors()
 	_check(shown.size() >= 1 and shown.size() <= Scanner.MAX_INTERIORS,
 		"level 2: nearby interiors appear, capped (%d)" % shown.size())
-	_check(mat.get_shader_parameter("scan_active") == true, "level 2: building walls ghost out")
+	_check(int(mat.get_shader_parameter("reveal_count")) >= 1, "level 2: scanned buildings open up")
 	var people_hidden := shown.all(func(n): return n.get_node_or_null("People") == null or not n.get_node("People").visible)
 	_check(people_hidden, "level 2: people inside not shown yet")
 
@@ -358,7 +359,7 @@ func _test_scanner() -> void:
 
 	sc.set_open(false)
 	await _frames(3)
-	_check(sc.visible_interiors().is_empty() and mat.get_shader_parameter("scan_active") == false,
+	_check(sc.visible_interiors().is_empty() and int(mat.get_shader_parameter("reveal_count")) == 0,
 		"closing the scanner hides every interior")
 
 
@@ -400,7 +401,7 @@ func _test_doors_and_inside() -> void:
 	var exterior_off: bool = house.body.get_child(0).disabled
 	_check(exterior_off, "the building's solid collider is off while inside")
 	var here := sc.interior_for(house, 0)
-	_check(here != null and here.visible and not sc.is_open, "you see the rooms you're in without the scanner")
+	_check(here != null and here.visible and not sc.is_open, "you see the rooms you're standing in")
 	_check(here.get_node("People").visible, "you can see the people in there with you")
 	var reveal_count = StyleKit.material(true).get_shader_parameter("reveal_count")
 	_check(reveal_count == 1, "only that building is cut open")
@@ -443,8 +444,15 @@ func _test_doors_and_inside() -> void:
 	_check(bank.can_enter(), "popping a window latch gets you in even when the door's locked")
 	win_node.on_hack("glass")
 	await _frames(15)
+	var hidden_glass := sc.interior_for(bank, 0)
+	_check(hidden_glass == null or not hidden_glass.visible, "smart glass alone doesn't show the room")
+	session.scan_level = 1
+	sc.set_open(true)
+	await _frames(15)
 	var seen := sc.interior_for(bank, 0)
-	_check(seen != null and seen.visible and not sc.is_open, "clearing the smart glass shows the room, no scanner needed")
+	_check(seen != null and seen.visible, "cleared glass + scanner open: level 1 can see that room")
+	sc.set_open(false)
+	session.scan_level = 3
 
 
 func _devices_in(node: Node3D, kind: String) -> Array:
@@ -503,6 +511,52 @@ func _test_building_systems() -> void:
 	node.queue_free()
 
 
+func _test_car_theft() -> void:
+	var ic: InsideController = world.inside
+	_check(StyleKit.material(true).get_shader_parameter("xray_enabled") == false
+		and StyleKit.material().get_shader_parameter("xray_enabled") == false,
+		"no see-through cut-out on buildings or props")
+	var sil = StyleKit.player_material().next_pass.next_pass
+	_check(sil != null and sil.shader.resource_path.ends_with("silhouette.gdshader"), "player shows as a silhouette behind walls")
+
+	var cars := get_nodes_in_group("cars").filter(func(c): return c.kind != 0 or true).filter(func(c): return c.kind != 2 and c.mode != 3)
+	var car: Node3D = cars[0]
+	car.on_hack("stall")
+	await _frames(40)
+	_go_near(car.global_position + car.global_basis.x * -2.5)
+	await _frames(3)
+	_check(ic.use_prompt() == "Carjack", "walking up to an occupied car offers a carjack ('%s')" % ic.use_prompt())
+	var heat := session.heat
+	var peds := get_nodes_in_group("pedestrians").size()
+	_check(ic.try_use() and player.vehicle == car, "C carjacks the car")
+	_check(session.heat >= heat + 1.0, "carjacking is loud (heat)")
+	_check(get_nodes_in_group("pedestrians").size() == peds + 1, "the driver gets thrown out and runs")
+	var start := car.global_position
+	Input.action_press("move_forward")
+	await _seconds(1.5)
+	Input.action_release("move_forward")
+	_check(car.global_position.distance_to(start) > 4.0, "W drives the stolen car (%.1f m)" % car.global_position.distance_to(start))
+	_check(player.global_position.distance_to(car.global_position) < 1.0, "the player rides inside")
+	_check(world.camera_rig.target_zoom > 40.0, "camera pulls back while driving")
+	ic.try_use()
+	await _frames(3)
+	_check(player.vehicle == null and car.mode == 4, "C gets out and the car stays parked")
+	_check(player.get("_visual").visible, "player visible again on foot")
+
+	var quiet: Node3D = cars[1]
+	quiet.on_hack("unlock")
+	await _frames(60)
+	_go_near(quiet.global_position + quiet.global_basis.x * -2.5)
+	await _frames(3)
+	heat = session.heat
+	_check(ic.use_prompt() == "Steal car", "a hacked-open car can be taken quietly")
+	ic.try_use()
+	_check(player.vehicle == quiet and session.heat < heat + 0.5, "stealing an unlocked car barely adds heat")
+	ic.try_use()
+	var bus: Node3D = get_nodes_in_group("cars").filter(func(c): return c.kind == 2)[0]
+	_check(not bus.can_steal(), "buses are too big to steal")
+
+
 func _test_draw_budget() -> void:
 	var meshes := 0
 	for n in world.find_children("*", "MeshInstance3D", true, false):
@@ -516,7 +570,7 @@ func _test_draw_budget() -> void:
 
 func _hack_device(h: Hackable, index: int) -> String:
 	var hc: HackController = player.hack
-	for i in 12:
+	for i in 60:
 		if hc.current == h:
 			break
 		hc.next_target()

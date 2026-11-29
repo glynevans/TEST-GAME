@@ -14,6 +14,9 @@ var _visual: Node3D
 var _parts := {}
 var _walk_phase := 0.0
 var hack: HackController
+## The car being driven, or null on foot.
+var vehicle: Node3D
+var _collision: CollisionShape3D
 
 
 func _ready() -> void:
@@ -28,8 +31,11 @@ func _ready() -> void:
 	col.shape = capsule
 	col.position.y = 0.95
 	add_child(col)
+	_collision = col
 
 	_build_body()
+
+	StyleKit.use_player_material(_visual, true)
 
 	hack = HackController.new()
 	hack.name = "HackController"
@@ -77,7 +83,30 @@ func _build_body() -> void:
 	(_parts["arm_r"] as Node3D).add_child(phone)
 
 
+func enter_vehicle(car: Node3D) -> void:
+	vehicle = car
+	_visual.visible = false
+	_collision.disabled = true
+	velocity = Vector3.ZERO
+
+
+func exit_vehicle() -> void:
+	if vehicle == null:
+		return
+	var car := vehicle
+	vehicle = null
+	# Out of the driver's side.
+	global_position = car.global_position + car.global_basis.x * -2.2 + Vector3.UP * 0.2
+	reset_physics_interpolation()
+	_visual.visible = true
+	_collision.disabled = false
+
+
 func _physics_process(delta: float) -> void:
+	if vehicle:
+		# Ride along inside the car (keeps the camera and hacking with you).
+		global_position = vehicle.global_position + Vector3.UP * 0.3
+		return
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var fwd := Vector3.FORWARD
 	var right := Vector3.RIGHT

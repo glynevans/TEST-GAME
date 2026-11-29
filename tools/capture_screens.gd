@@ -103,6 +103,29 @@ func _run() -> void:
 	world.inside.change_floor(1)
 	await _frames(30)
 	_save("12_inside_upstairs")
+	world.inside.change_floor(-1)
+	world.inside.try_use()
+	await _frames(5)
+
+	# Steal a car and drive it.
+	var car: Node3D = null
+	for c in get_nodes_in_group("cars"):
+		if c.kind != 2:
+			car = c
+			break
+	car.on_hack("unlock")
+	await _frames(60)
+	player.global_position = car.global_position + car.global_basis.x * -2.5
+	player.reset_physics_interpolation()
+	await physics_frame
+	await physics_frame
+	world.inside.try_use()
+	print("driving: ", player.vehicle != null)
+	await _view(45.0, -48.0, 46.0)
+	Input.action_press("move_forward")
+	await _frames(70)
+	Input.action_release("move_forward")
+	_save("13_driving_hud")
 	quit(0)
 
 

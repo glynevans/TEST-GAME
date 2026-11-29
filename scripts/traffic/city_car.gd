@@ -3,9 +3,17 @@ extends AnimatableBody3D
 ## lights and people, and can be hacked:
 ##   Stall engine   stops dead with hazards flashing (blocks the lane)
 ##   Runaway        floors it, ignores everything, and rams whatever is ahead
+##   Kill & unlock  stops it and opens the doors: steal it quietly
+## Or just walk up and press C to carjack it (loud).
+## The player drives it in PLAYER mode (arcade handling); when they get out
+## it's left PARKED.
 
 enum Kind { CAR, CAB, BUS }
-enum Mode { DRIVE, STALLED, RUNAWAY }
+enum Mode { DRIVE, STALLED, RUNAWAY, PLAYER, PARKED }
+
+const PedScript := preload("res://scripts/npc/pedestrian.gd")
+const TOP_SPEED := 24.0
+const REVERSE_SPEED := 8.0
 
 const HAZARD := Vector3(0.35, 0.22, 0.1)
 
@@ -23,6 +31,9 @@ var _mode_left := 0.0
 var _hazards: Array[MeshInstance3D] = []
 var _blink := 0.0
 var _smoke: CPUParticles3D
+var unlocked := false      # hacked open: stealing it is quiet
+var has_driver := true
+var _bumped := 0.0         # cooldown so one crash counts once
 
 
 func _ready() -> void:
@@ -105,12 +116,17 @@ func place_on_road(pos: Vector3) -> bool:
 
 
 func hack_actions() -> Array:
+	if mode == Mode.PLAYER or mode == Mode.PARKED:
+		return []
 	if mode != Mode.DRIVE:
+		if not unlocked and kind != Kind.BUS:
+			return [Hackable.action("restart", "Restart engine"), Hackable.action("unlock", "Unlock doors", 0.1, 0)]
 		return [Hackable.action("restart", "Restart engine")]
-	return [
-		Hackable.action("stall", "Stall engine", 0.3, 5),
-		Hackable.action("runaway", "Runaway!", 1.2, 15),
-	]
+	var out := [Hackable.action("stall", "Stall engine", 0.3, 5)]
+	if kind != Kind.BUS:
+		out.append(Hackable.action("unlock", "Kill engine + unlock", 0.2, 3))
+	out.append(Hackable.action("runaway", "Runaway!", 1.2, 15))
+	return out.slice(0, 2) if kind == Kind.BUS else [out[1], out[2]]
 
 
 func on_hack(id: String) -> String:
@@ -122,6 +138,10 @@ func on_hack(id: String) -> String:
 		"runaway":
 			set_mode(Mode.RUNAWAY, 6.0)
 			return "%s throttle HIJACKED" % name_text
+		"unlock":
+			unlocked = true
+			set_mode(Mode.STALLED, 20.0)
+			return "%s doors unlocked: press C to take it" % name_text
 		_:
 			set_mode(Mode.DRIVE, 0.0)
 			return "%s restarted" % name_text
@@ -138,11 +158,71 @@ func is_stalled() -> bool:
 	return mode == Mode.STALLED
 
 
+## Can the player take this car right now? Buses are too big to nick.
+func can_steal() -> bool:
+	return kind != Kind.BUS and mode != Mode.PLAYER and (speed < 4.0 or mode == Mode.PARKED)
+
+
+## The player takes the car. Returns the log line.
+func take(player: Node3D) -> String:
+	var session := Session.of(self)
+	var loud := has_driver and not unlocked
+	if has_driver:
+		_eject_driver()
+	if session:
+		session.add_heat(1.2 if loud else 0.3)
+		session.add_chaos(10 if loud else 2)
+	speed = 0.0
+	mode = Mode.PLAYER
+	_set_hazards(false)
+	agent.unassign_lane()
+	StyleKit.use_player_material(self, true)
+	return "CARJACKED!" if loud else "Car stolen quietly"
+
+
+## The player gets out: the car stays where it is.
+func park() -> void:
+	mode = Mode.PARKED
+	speed = 0.0
+	StyleKit.use_player_material(self, false)
+
+
+func _eject_driver() -> void:
+	has_driver = false
+	var world := get_tree().get_first_node_in_group("level")
+	if world == null:
+		return
+	var ped: Node3D = PedScript.new()
+	ped.world = world
+	ped.s = _nearest_loop_s(world)
+	ped.side = (world.FRONT - 1.6) * (1.0 if world.loop_offset(ped.s, 1.0).distance_to(global_position) < world.loop_offset(ped.s, -1.0).distance_to(global_position) else -1.0)
+	world.add_child(ped)
+	ped.panic_from(global_position, 99.0)
+
+
+func _nearest_loop_s(world: Node) -> float:
+	var best := 0.0
+	var best_d := INF
+	var s := 0.0
+	while s < world.loop_length():
+		var d: float = world.loop_sample(s)[0].distance_to(global_position)
+		if d < best_d:
+			best_d = d
+			best = s
+		s += 2.0
+	return best
+
+
 func forward() -> Vector3:
 	return -global_basis.z
 
 
 func _physics_process(delta: float) -> void:
+	if mode == Mode.PLAYER:
+		_drive_player(delta)
+		return
+	if mode == Mode.PARKED:
+		return
 	if not is_instance_valid(agent.current_lane):
 		if agent.assign_nearest_lane() != OK:
 			return
@@ -174,6 +254,41 @@ func _physics_process(delta: float) -> void:
 	if speed > 0.01:
 		global_position = agent.move_along_lane(speed * delta)
 		_face_along_lane()
+
+
+## Arcade handling for the player: W/S throttle and brake/reverse, A/D steer.
+func _drive_player(delta: float) -> void:
+	var throttle := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
+	var steer := Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
+	if throttle > 0.0:
+		speed = minf(TOP_SPEED, speed + (14.0 if speed >= 0.0 else 24.0) * throttle * delta)
+	elif throttle < 0.0:
+		speed = maxf(-REVERSE_SPEED, speed + (24.0 if speed > 0.0 else 8.0) * throttle * delta)
+	else:
+		speed = move_toward(speed, 0.0, 6.0 * delta)
+	# Steering bites harder at speed, reverses when reversing.
+	var grip := clampf(absf(speed) / 6.0, 0.0, 1.0) * signf(speed)
+	rotate_y(steer * 2.2 * grip * delta)
+	_bumped = maxf(0.0, _bumped - delta)
+	var hit := move_and_collide(forward() * speed * delta)
+	if hit:
+		var other := hit.get_collider()
+		if absf(speed) > 6.0 and _bumped <= 0.0:
+			_bumped = 0.6
+			var session := Session.of(self)
+			if session:
+				session.add_chaos(int(absf(speed)))
+			if other and other.has_method("set_mode") and other != self:
+				other.speed = 0.0
+				other.set_mode(Mode.STALLED, 6.0)
+			_puff_smoke()
+		speed *= -0.25
+	global_position.y = 0.05
+	# People dive out of the way.
+	if absf(speed) > 5.0:
+		for ped in get_tree().get_nodes_in_group("pedestrians"):
+			if ped.global_position.distance_to(global_position + forward() * 3.0) < 4.0:
+				ped.panic_from(global_position, 8.0)
 
 
 func _face_along_lane() -> void:

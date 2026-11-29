@@ -8,6 +8,8 @@ extends Node
 ## you can see the rooms; the camera moves in.
 
 const USE_RANGE := 3.2
+const CAR_RANGE := 3.6
+const DRIVE_ZOOM := 46.0
 const INSIDE_ZOOM := 18.0
 
 var world: Node
@@ -40,21 +42,58 @@ func nearest_entrance() -> Node3D:
 	return best
 
 
+## The nearest car you could steal (or null).
+func nearest_car() -> Node3D:
+	var me: Vector3 = world.player.global_position
+	var best: Node3D = null
+	var best_d := CAR_RANGE
+	for c in get_tree().get_nodes_in_group("cars"):
+		var d: float = (c as Node3D).global_position.distance_to(me)
+		if d < best_d and c.can_steal():
+			best = c
+			best_d = d
+	return best
+
+
 ## Text for the HUD / USE button, or "" when there's nothing to use.
 func use_prompt() -> String:
+	if world.player.vehicle:
+		return "Get out"
 	if inside:
 		return "Leave"
+	var car := nearest_car()
 	var e := nearest_entrance()
+	if car and (e == null or _closer(car, e)):
+		return "Steal car" if (car.unlocked or not car.has_driver) else "Carjack"
 	if e == null:
 		return ""
 	return "Go inside" if e.building.can_enter() else "Locked"
 
 
+func _closer(a: Node3D, b: Node3D) -> bool:
+	var me: Vector3 = world.player.global_position
+	return a.global_position.distance_to(me) <= b.global_position.distance_to(me)
+
+
 func try_use() -> bool:
+	var player = world.player
+	if player.vehicle:
+		var car: Node3D = player.vehicle
+		car.park()
+		player.exit_vehicle()
+		world.camera_rig.target_zoom = _zoom_before
+		return true
 	if inside:
 		leave()
 		return true
+	var car := nearest_car()
 	var e := nearest_entrance()
+	if car and (e == null or _closer(car, e)):
+		world.session.say(car.take(player))
+		player.enter_vehicle(car)
+		_zoom_before = world.camera_rig.target_zoom
+		world.camera_rig.target_zoom = DRIVE_ZOOM
+		return true
 	if e == null:
 		return false
 	var b: BuildingData = e.building

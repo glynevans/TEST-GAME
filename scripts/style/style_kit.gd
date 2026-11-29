@@ -79,7 +79,36 @@ static func material(building := false) -> ShaderMaterial:
 		_building = _solid.duplicate()
 		_building.set_shader_parameter("is_building", true)
 		_building.next_pass = _building_outline
+		# No see-through cut-out around the player: buildings stay solid and
+		# the player shows as a silhouette instead (player_material()).
+		for m: ShaderMaterial in [_solid, _outline, _building, _building_outline]:
+			m.set_shader_parameter("xray_enabled", false)
 	return _building if building else _solid
+
+
+static var _player: ShaderMaterial
+
+
+## Material for the player (and the car they drive): normal look, plus a
+## cyan silhouette wherever something hides them.
+static func player_material() -> ShaderMaterial:
+	if _player == null:
+		material()
+		var sil := ShaderMaterial.new()
+		sil.shader = load("res://shaders/silhouette.gdshader")
+		sil.render_priority = 1
+		var outline: ShaderMaterial = _outline.duplicate()
+		outline.next_pass = sil
+		_player = _solid.duplicate()
+		_player.next_pass = outline
+	return _player
+
+
+## Give every mesh under `node` the player material (or back to normal).
+static func use_player_material(node: Node, on: bool) -> void:
+	for mi in node.find_children("*", "MeshInstance3D", true, false):
+		if mi.material_override is ShaderMaterial and mi.material_override.shader == material().shader:
+			mi.material_override = player_material() if on else material()
 
 
 static func _all_materials() -> Array[ShaderMaterial]:
@@ -107,19 +136,19 @@ static func update_scan(active: bool, centre: Vector3, radius: float, cut_height
 		m.set_shader_parameter("cut_height", cut_height)
 
 
-## Open up to 4 single buildings regardless of the scanner (inside one, or
-## its smart glass cleared). rects: world (min x, min z, max x, max z).
+## Open up to 8 buildings (the scanned ones whose rooms are loaded, or the
+## one you're inside). rects: world (min x, min z, max x, max z).
 static func update_reveals(rects: Array[Vector4], cuts: Array[float]) -> void:
 	material()
 	var r := PackedVector4Array()
 	var c := PackedFloat32Array()
-	for i in 4:
+	for i in 8:
 		r.append(rects[i] if i < rects.size() else Vector4.ZERO)
 		c.append(cuts[i] if i < cuts.size() else 0.0)
 	for m: ShaderMaterial in [_building, _building_outline]:
 		m.set_shader_parameter("reveal_rects", r)
 		m.set_shader_parameter("reveal_cuts", c)
-		m.set_shader_parameter("reveal_count", mini(rects.size(), 4))
+		m.set_shader_parameter("reveal_count", mini(rects.size(), 8))
 
 
 static func instance(mesh: Mesh, building := false) -> MeshInstance3D:

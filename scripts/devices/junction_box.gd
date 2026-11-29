@@ -8,6 +8,7 @@ var world: Node   # the level, which knows how to black itself out
 
 
 func _ready() -> void:
+	add_to_group("junctions")
 	var b := StyleKit.Builder.new()
 	b.box(Transform3D(Basis(), Vector3(0, 0.8, 0)), Vector3(1.2, 1.6, 0.6), Color("3d5a4c"))
 	b.box(Transform3D(Basis(), Vector3(0, 1.2, -0.31)), Vector3(0.3, 0.3, 0.04), Color("ffd23f"), 0.4)

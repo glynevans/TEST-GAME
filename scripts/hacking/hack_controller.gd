@@ -82,8 +82,19 @@ func candidates() -> Array[Hackable]:
 		var h := node as Hackable
 		if h and h.is_visible_in_tree() and h.global_position.distance_squared_to(me) <= hack_range * hack_range:
 			found.append(h)
-	found.sort_custom(func(a: Hackable, b: Hackable) -> bool:
-		return a.global_position.distance_squared_to(me) < b.global_position.distance_squared_to(me))
+	# Prefer what you're facing: distance counts double for things behind you.
+	var facing := Vector3.ZERO
+	var vis = get_parent().get("_visual")
+	if vis:
+		facing = -(vis as Node3D).global_basis.z
+	var score := func(h: Hackable) -> float:
+		var v := h.global_position - me
+		v.y = 0.0
+		var d := v.length()
+		if facing == Vector3.ZERO or d < 0.01:
+			return d
+		return d * (1.5 - 0.5 * facing.dot(v / d))
+	found.sort_custom(func(a: Hackable, b: Hackable) -> bool: return score.call(a) < score.call(b))
 	return found
 
 
@@ -113,7 +124,9 @@ func _process(delta: float) -> void:
 		_marker.visible = true
 		_marker.global_position = current.global_position + Vector3.UP * 1.6
 		var labels := action_labels()
-		if not current.is_available():
+		if labels.is_empty():
+			_marker.visible = false
+		elif not current.is_available():
 			_marker.text = "%s ..." % current.display_name
 		elif labels.size() > 1:
 			_marker.text = "%s\n[F] %s   [G] %s" % [current.display_name, labels[0], labels[1]]

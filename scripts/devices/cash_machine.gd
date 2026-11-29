@@ -15,6 +15,7 @@ var _alert: Label3D
 
 
 func _ready() -> void:
+	add_to_group("atms")
 	var b := StyleKit.Builder.new()
 	b.box(Transform3D(Basis(), Vector3(0, 1.3, 0)), Vector3(0.9, 1.4, 0.3), Color("cfd8dc"))
 	b.box(Transform3D(Basis(), Vector3(0, 2.1, 0)), Vector3(0.9, 0.25, 0.32), Color("0ead69"))
