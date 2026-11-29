@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/world/camden_block.gd" id="1_o5qli"]
+
+[node name="Main" type="Node3D" unique_id=384151311]
+script = ExtResource("1_o5qli")
