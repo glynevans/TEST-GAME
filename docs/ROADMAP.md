@@ -38,7 +38,7 @@ Next: a Web export preset that excludes `addons/zylann.voxel`, `addons/terrain_3
 Rotatable orthographic isometric camera, toon look with outlines and x-ray
 cut-out, one Camden block with a traffic loop, hackable lights and cars.
 
-### Stage 2 — hacking sandbox (current)
+### Stage 2 — hacking sandbox ✅
 - Devices offer two hacks each (primary / secondary), with heat and chaos values.
 - **Lights:** street lamps (overload, flicker), a junction box that blacks out the
   whole street, crossing lights.
@@ -49,16 +49,20 @@ cut-out, one Camden block with a traffic loop, hackable lights and cars.
 - **Heat meter** that rises with noisy hacks and cools off; **wallet**; chaos score.
 - **Touch controls:** virtual stick, hack buttons, target cycling, camera rotate,
   drag-to-orbit and pinch zoom. Lower graphics settings on phones.
-- First web build tested in a browser (needs Godot export templates).
+- First web build tested in a browser, and served to phones on the home Wi-Fi.
 
-### Stage 3 — voxel art pass
-- Character and props modelled in MagicaVoxel, exported as OBJ/GLB (or imported
-  with Voxel Tools in the editor, then saved as plain meshes). No GDExtension at
-  runtime.
-- Keep the vertex-colour palette approach so the whole city stays a few materials.
-- Character as separate body-part meshes on a simple rig, animated in code or
-  AnimationPlayer.
-- Modular building kit (shopfront, upper floor, roof, bridge) replacing boxes.
+### Stage 3 — scanner, interiors, detail, weapons and destruction (next)
+Full plan: [STAGE3.md](STAGE3.md).
+- **3a** Every building knows its use (house, flat, record shop, pub, bank...);
+  pixel-art detail textures on the voxels from one small atlas.
+- **3b** Scanner app: with it open, and a high enough scan level, see into
+  buildings; interiors match the building's use, with variants.
+- **3c** Hack appliances and internal wiring; hack doors, shutters and windows;
+  walk inside buildings.
+- **3d** Weapons and voxel destruction of cars, props, glass and facades.
+- **3e** Cooler Camden: rail viaduct and trains, the canal and lock, neon and
+  murals, rooftops, day and night, street life.
+- **3f** Voxel art: MagicaVoxel character, props and a modular building kit.
 
 ### Stage 4 — world and consequences
 - Police response tied to heat (drones, then officers), escape and hide.
