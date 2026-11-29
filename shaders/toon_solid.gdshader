@@ -1,26 +1,31 @@
 shader_type spatial;
-// Flat-colour toon shading: two hard light bands, crisp shadow edge,
-// colour per object through instance uniforms so one material is shared.
+// One material for every solid in the game (WebGL-friendly).
+// Vertex data carries the look:
+//   COLOR.rgb  albedo        COLOR.a  glow (0 = none, 1 = strong)
+//   UV, UV2.x  outline push direction (used by toon_outline)
+//   UV2.y      1 = never x-ray (ground, roads)
 render_mode specular_disabled, cull_back;
 
 #include "res://shaders/xray.gdshaderinc"
 
-instance uniform vec4 albedo : source_color = vec4(1.0);
-instance uniform vec4 emission : source_color = vec4(0.0, 0.0, 0.0, 1.0);
-instance uniform float emission_energy = 0.0;
 uniform float shadow_tint = 0.45;
+uniform float glow_energy = 3.0;
 
 varying vec3 world_pos;
+varying float no_xray;
 
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	no_xray = UV2.y;
 }
 
 void fragment() {
-	xray_discard(world_pos, FRAGCOORD.xy);
-	ALBEDO = albedo.rgb;
+	if (no_xray < 0.5) {
+		xray_discard(world_pos, FRAGCOORD.xy);
+	}
+	ALBEDO = COLOR.rgb;
 	ROUGHNESS = 1.0;
-	EMISSION = emission.rgb * emission_energy;
+	EMISSION = COLOR.rgb * COLOR.a * glow_energy;
 }
 
 void light() {
@@ -28,5 +33,5 @@ void light() {
 	float lit = smoothstep(0.0, 0.06, ndl);
 	float shadow = smoothstep(0.15, 0.75, ATTENUATION);
 	float band = mix(shadow_tint, 1.0, lit * shadow);
-	DIFFUSE_LIGHT += LIGHT_COLOR / PI * band * 0.55;
+	DIFFUSE_LIGHT += LIGHT_COLOR / PI * band * 0.8;
 }

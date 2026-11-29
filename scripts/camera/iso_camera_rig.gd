@@ -73,14 +73,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			_dragging = mb.pressed
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			target_zoom = clampf(target_zoom * 0.9, min_zoom, max_zoom)
+			zoom_by(0.9)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			target_zoom = clampf(target_zoom * 1.1, min_zoom, max_zoom)
+			zoom_by(1.1)
 	elif event is InputEventMouseMotion and _dragging:
-		var mm := event as InputEventMouseMotion
-		target_yaw -= mm.screen_relative.x * drag_sensitivity
-		target_pitch = clampf(target_pitch - mm.screen_relative.y * drag_sensitivity,
-			deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg))
+		orbit((event as InputEventMouseMotion).screen_relative)
+
+
+## Drag-to-orbit, shared by right-mouse drag and one-finger touch drag.
+func orbit(screen_delta: Vector2) -> void:
+	target_yaw -= screen_delta.x * drag_sensitivity
+	target_pitch = clampf(target_pitch - screen_delta.y * drag_sensitivity,
+		deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg))
+
+
+## factor < 1 zooms in, > 1 zooms out (wheel and pinch).
+func zoom_by(factor: float) -> void:
+	target_zoom = clampf(target_zoom * factor, min_zoom, max_zoom)
 
 
 ## Turn the view a quarter turn. dir = -1 (left) or 1 (right).

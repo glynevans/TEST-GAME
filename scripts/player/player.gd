@@ -64,7 +64,7 @@ func _build_body() -> void:
 			pivot.position = pos + Vector3.UP * size.y * 0.5
 		else:
 			pivot.position = pos
-		var mesh := StyleKit.box(size, s[2], false)
+		var mesh := StyleKit.box(size, s[2])
 		if is_limb:
 			mesh.position.y = -size.y * 0.5
 		pivot.add_child(mesh)
@@ -72,8 +72,7 @@ func _build_body() -> void:
 		_parts[part_name] = pivot
 
 	# Glowing phone in the right hand: the hacking tool.
-	var phone := StyleKit.box(Vector3(0.14, 0.24, 0.05), StyleKit.color("phone"), false)
-	StyleKit.set_glow(phone, StyleKit.color("phone"), 2.0)
+	var phone := StyleKit.box(Vector3(0.14, 0.24, 0.05), StyleKit.color("phone"), 0.8)
 	phone.position = Vector3(0, -0.66, -0.12)
 	(_parts["arm_r"] as Node3D).add_child(phone)
 

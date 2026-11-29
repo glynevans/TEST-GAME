@@ -1,0 +1,235 @@
+extends CanvasLayer
+## On-screen controls for phones and tablets. Drawn in code (no textures).
+##   left side      floating thumbstick (push hard to sprint)
+##   right side     HACK (primary), ALT (secondary), NEXT target
+##   top right      rotate the view a quarter turn
+##   anywhere else  one finger drags to orbit, two fingers pinch to zoom
+## Shown automatically on touch devices, or as soon as the screen is touched.
+
+const STICK_RADIUS := 110.0
+const KNOB_RADIUS := 48.0
+
+var _world: Node
+var _pad: Control
+var _font: Font
+var _stick_index := -1
+var _stick_origin := Vector2.ZERO
+var _stick_pos := Vector2.ZERO
+var _pressed := {}            # button id -> touch index
+var _cam_touches := {}        # touch index -> position
+var _pinch_dist := 0.0
+
+
+func _ready() -> void:
+	layer = 5
+	_font = ThemeDB.fallback_font
+	_pad = Control.new()
+	_pad.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pad.draw.connect(_on_draw)
+	add_child(_pad)
+	visible = Controls.is_touch_device()
+
+
+func bind(world: Node) -> void:
+	_world = world
+
+
+func _size() -> Vector2:
+	return _pad.get_viewport_rect().size
+
+
+## Button layout, recomputed from the screen size so it fits any phone.
+func _buttons() -> Dictionary:
+	var s := _size()
+	return {
+		"hack": [Vector2(s.x - 150, s.y - 160), 82.0],
+		"alt": [Vector2(s.x - 330, s.y - 100), 62.0],
+		"next": [Vector2(s.x - 120, s.y - 330), 50.0],
+		"rot_l": [Vector2(s.x - 250, 80), 42.0],
+		"rot_r": [Vector2(s.x - 140, 80), 42.0],
+	}
+
+
+func _button_at(pos: Vector2) -> String:
+	var buttons := _buttons()
+	for id: String in buttons:
+		var b: Array = buttons[id]
+		if pos.distance_to(b[0]) <= (b[1] as float) + 12.0:
+			return id
+	return ""
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed and not visible:
+			visible = true
+		if t.pressed:
+			_touch_down(t.index, t.position)
+		else:
+			_touch_up(t.index)
+		get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		_touch_move(d.index, d.position, d.screen_relative)
+		get_viewport().set_input_as_handled()
+
+
+func _touch_down(index: int, pos: Vector2) -> void:
+	var id := _button_at(pos)
+	if id != "":
+		_pressed[id] = index
+		_fire(id)
+	elif pos.x < _size().x * 0.45 and _stick_index == -1:
+		_stick_index = index
+		_stick_origin = pos
+		_stick_pos = pos
+	else:
+		_cam_touches[index] = pos
+		_pinch_dist = _pinch_distance()
+	_pad.queue_redraw()
+
+
+func _touch_up(index: int) -> void:
+	if index == _stick_index:
+		_stick_index = -1
+		_apply_stick(Vector2.ZERO)
+	for id: String in _pressed.keys():
+		if _pressed[id] == index:
+			_pressed.erase(id)
+	_cam_touches.erase(index)
+	_pinch_dist = _pinch_distance()
+	_pad.queue_redraw()
+
+
+func _touch_move(index: int, pos: Vector2, rel: Vector2) -> void:
+	if index == _stick_index:
+		_stick_pos = pos
+		var v := (pos - _stick_origin) / STICK_RADIUS
+		_apply_stick(v.limit_length(1.0))
+		_pad.queue_redraw()
+	elif _cam_touches.has(index):
+		_cam_touches[index] = pos
+		var rig: IsoCameraRig = _world.camera_rig if _world else null
+		if rig == null:
+			return
+		if _cam_touches.size() == 1:
+			rig.orbit(rel)
+		elif _cam_touches.size() >= 2:
+			var dist := _pinch_distance()
+			if _pinch_dist > 0.0 and dist > 0.0:
+				rig.zoom_by(_pinch_dist / dist)
+			_pinch_dist = dist
+
+
+func _pinch_distance() -> float:
+	if _cam_touches.size() < 2:
+		return 0.0
+	var pts: Array = _cam_touches.values()
+	return (pts[0] as Vector2).distance_to(pts[1])
+
+
+## Feed the stick into the same actions the keyboard uses.
+func _apply_stick(v: Vector2) -> void:
+	_set_strength("move_left", maxf(0.0, -v.x))
+	_set_strength("move_right", maxf(0.0, v.x))
+	_set_strength("move_forward", maxf(0.0, -v.y))
+	_set_strength("move_back", maxf(0.0, v.y))
+	if v.length() > 0.92:
+		Input.action_press("sprint")
+	else:
+		Input.action_release("sprint")
+
+
+func _set_strength(action: String, strength: float) -> void:
+	if strength > 0.05:
+		Input.action_press(action, strength)
+	else:
+		Input.action_release(action)
+
+
+func _fire(id: String) -> void:
+	if _world == null:
+		return
+	var hc: HackController = _world.player.hack
+	var rig: IsoCameraRig = _world.camera_rig
+	match id:
+		"hack":
+			hc.try_hack(0)
+		"alt":
+			hc.try_hack(1)
+		"next":
+			hc.next_target()
+		"rot_l":
+			rig.rotate_step(-1)
+		"rot_r":
+			rig.rotate_step(1)
+
+
+func _process(_delta: float) -> void:
+	if visible:
+		_pad.queue_redraw()
+
+
+func _on_draw() -> void:
+	var ink := Color(0.1, 0.06, 0.14, 0.55)
+	var hack_col := StyleKit.color("hack")
+	# Thumbstick.
+	if _stick_index != -1:
+		_pad.draw_circle(_stick_origin, STICK_RADIUS, ink)
+		_pad.draw_arc(_stick_origin, STICK_RADIUS, 0, TAU, 48, hack_col, 3.0)
+		var knob := _stick_origin + (_stick_pos - _stick_origin).limit_length(STICK_RADIUS)
+		_pad.draw_circle(knob, KNOB_RADIUS, Color(hack_col, 0.85))
+	else:
+		var home := Vector2(190, _size().y - 190)
+		_pad.draw_arc(home, STICK_RADIUS, 0, TAU, 48, Color(hack_col, 0.35), 3.0)
+		_draw_text(home, "MOVE", Color(1, 1, 1, 0.5), 22)
+
+	# Buttons, labelled with the current target's hacks.
+	var labels := PackedStringArray()
+	if _world and _world.player:
+		labels = _world.player.hack.action_labels()
+	var buttons := _buttons()
+	for id: String in buttons:
+		var b: Array = buttons[id]
+		var centre: Vector2 = b[0]
+		var radius: float = b[1]
+		var enabled := true
+		var text := ""
+		match id:
+			"hack":
+				text = labels[0] if labels.size() > 0 else "HACK"
+				enabled = labels.size() > 0
+			"alt":
+				text = labels[1] if labels.size() > 1 else "ALT"
+				enabled = labels.size() > 1
+			"next":
+				text = "NEXT"
+			"rot_l":
+				text = "<"
+			"rot_r":
+				text = ">"
+		var fill := Color(hack_col, 0.75) if _pressed.has(id) else ink
+		_pad.draw_circle(centre, radius, fill)
+		_pad.draw_arc(centre, radius, 0, TAU, 40, Color(hack_col, 1.0 if enabled else 0.3), 4.0)
+		_draw_text(centre, text, Color(1, 1, 1, 1.0 if enabled else 0.4), 20 if text.length() > 6 else 28,
+			radius * 1.9)
+
+
+## Centred label; long labels wrap onto two lines to fit inside a button.
+func _draw_text(centre: Vector2, text: String, col: Color, size: int, max_width := 300.0) -> void:
+	var lines := [text]
+	if _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > max_width and text.contains(" "):
+		var mid := text.length() / 2
+		var cut := text.rfind(" ", mid)
+		if cut <= 0:
+			cut = text.find(" ")
+		lines = [text.substr(0, cut), text.substr(cut + 1)]
+	for i in lines.size():
+		var line: String = lines[i]
+		var w := _font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		var y := size * 0.35 + (i - (lines.size() - 1) * 0.5) * size * 1.1
+		var at := centre + Vector2(-w * 0.5, y)
+		_pad.draw_string_outline(_font, at, line, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 6, Color(0.1, 0.06, 0.14))
+		_pad.draw_string(_font, at, line, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)

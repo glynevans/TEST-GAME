@@ -1,9 +1,12 @@
 class_name HackController
 extends Node3D
-## Lives on the player. Picks the nearest hackable device in range, shows a
-## floating prompt over it, and fires the hack with a visible beam.
+## Lives on the player. Targets the nearest hackable device in range, shows
+## its hacks over it, and fires them with a visible beam.
+## Keys: F = primary hack, G = secondary hack, Tab = next target.
+## Touch buttons call try_hack(0 / 1) and next_target() directly.
 
 signal hack_performed(message: String)
+signal target_changed(target: Hackable)
 
 @export var hack_range := 18.0
 @export var beam_time := 0.35
@@ -15,6 +18,7 @@ var _beam_mesh: ImmediateMesh
 var _beam_left := 0.0
 var _beam_target := Vector3.ZERO
 var _cycle_offset := 0
+var _scan_left := 0.0
 
 
 func _ready() -> void:
@@ -23,7 +27,7 @@ func _ready() -> void:
 	_marker.no_depth_test = true
 	_marker.fixed_size = true
 	_marker.pixel_size = 0.0016
-	_marker.font_size = 28
+	_marker.font_size = 26
 	_marker.outline_size = 10
 	_marker.modulate = StyleKit.color("hack")
 	_marker.outline_modulate = StyleKit.color("ink")
@@ -38,7 +42,7 @@ func _ready() -> void:
 	_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = StyleKit.color("hack") * 2.5
+	mat.albedo_color = StyleKit.color("hack")
 	mat.no_depth_test = true
 	_beam.material_override = mat
 	add_child(_beam)
@@ -46,60 +50,87 @@ func _ready() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("hack"):
-		try_hack()
+		try_hack(0)
+	elif event.is_action_pressed("hack_alt"):
+		try_hack(1)
 	elif event.is_action_pressed("hack_next"):
-		_cycle_offset += 1
+		next_target()
+
+
+func next_target() -> void:
+	_cycle_offset += 1
+	_scan_left = 0.0
 
 
 ## Returns the log line, or "" if nothing was hacked.
-func try_hack() -> String:
+func try_hack(index := 0) -> String:
 	if current == null or not current.is_available():
 		return ""
-	var message := current.hack()
-	if message != "":
-		_beam_target = current.global_position
+	var target_pos := current.global_position
+	var text := current.hack(index)
+	if text != "":
+		_beam_target = target_pos
 		_beam_left = beam_time
-		hack_performed.emit(message)
-	return message
+		hack_performed.emit(text)
+	return text
 
 
 func candidates() -> Array[Hackable]:
 	var found: Array[Hackable] = []
+	var me := global_position
 	for node in get_tree().get_nodes_in_group("hackable"):
 		var h := node as Hackable
-		if h and h.is_inside_tree() and h.global_position.distance_to(global_position) <= hack_range:
+		if h and h.is_visible_in_tree() and h.global_position.distance_squared_to(me) <= hack_range * hack_range:
 			found.append(h)
 	found.sort_custom(func(a: Hackable, b: Hackable) -> bool:
-		return a.global_position.distance_squared_to(global_position) \
-			< b.global_position.distance_squared_to(global_position))
+		return a.global_position.distance_squared_to(me) < b.global_position.distance_squared_to(me))
 	return found
 
 
-func _process(delta: float) -> void:
-	var list := candidates()
-	current = null
-	if not list.is_empty():
-		current = list[_cycle_offset % list.size()]
-	else:
-		_cycle_offset = 0
-
+## Text for the two hack buttons, e.g. ["Force red", "Jam all lights"].
+func action_labels() -> PackedStringArray:
+	var out := PackedStringArray()
 	if current:
+		for a: Dictionary in current.actions():
+			out.append(a.label)
+	return out
+
+
+func _process(delta: float) -> void:
+	# Re-scan for targets 10x a second, not every frame (cheap on phones).
+	_scan_left -= delta
+	if _scan_left <= 0.0:
+		_scan_left = 0.1
+		var list := candidates()
+		var before := current
+		current = list[_cycle_offset % list.size()] if not list.is_empty() else null
+		if list.is_empty():
+			_cycle_offset = 0
+		if current != before:
+			target_changed.emit(current)
+
+	if current and is_instance_valid(current):
 		_marker.visible = true
 		_marker.global_position = current.global_position + Vector3.UP * 1.6
-		var key_hint := "[F]" if current.is_available() else "..."
-		var more := "   [Tab] next" if list.size() > 1 else ""
-		_marker.text = "%s %s%s" % [key_hint, current.label(), more]
+		var labels := action_labels()
+		if not current.is_available():
+			_marker.text = "%s ..." % current.display_name
+		elif labels.size() > 1:
+			_marker.text = "%s\n[F] %s   [G] %s" % [current.display_name, labels[0], labels[1]]
+		else:
+			_marker.text = "%s\n[F] %s" % [current.display_name, labels[0]]
 	else:
 		_marker.visible = false
+		current = null
 
-	_beam_mesh.clear_surfaces()
+	if _beam_left > 0.0 or _beam_mesh.get_surface_count() > 0:
+		_beam_mesh.clear_surfaces()
 	if _beam_left > 0.0:
 		_beam_left -= delta
 		var from := global_position + Vector3.UP * 1.2
 		_beam_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
-		# A few jittered strands read as a stylised "data zap".
-		for i in 4:
-			var jitter := Vector3(randf_range(-0.3, 0.3), randf_range(-0.3, 0.3), randf_range(-0.3, 0.3))
+		for i in 3:
+			var jitter := Vector3(randf_range(-0.4, 0.4), randf_range(-0.2, 0.6), randf_range(-0.4, 0.4))
 			var mid := from.lerp(_beam_target, 0.5) + jitter + Vector3.UP * 0.8
 			_beam_mesh.surface_add_vertex(from)
 			_beam_mesh.surface_add_vertex(mid)

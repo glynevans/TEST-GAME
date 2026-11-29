@@ -1,23 +1,28 @@
 extends AnimatableBody3D
-## A car that drives the RoadGenerator AI lanes with a RoadLaneAgent,
-## keeps its distance from cars and pedestrians ahead, brakes for red
-## lights, and can be hacked to stall in the road.
+## A car on the RoadGenerator AI lanes. Keeps its distance, brakes for red
+## lights and people, and can be hacked:
+##   Stall engine   stops dead with hazards flashing (blocks the lane)
+##   Runaway        floors it, ignores everything, and rams whatever is ahead
 
 enum Kind { CAR, CAB, BUS }
+enum Mode { DRIVE, STALLED, RUNAWAY }
+
+const HAZARD := Vector3(0.35, 0.22, 0.1)
 
 @export var kind := Kind.CAR
 @export var cruise_speed := 11.0
 @export var accel := 5.0
 @export var brake := 16.0
-@export var stall_time := 6.0
 
 var speed := 0.0
 var agent: RoadLaneAgent
 var length := 4.2
-var _stall_left := 0.0
+var mode := Mode.DRIVE
+var tint := Color.WHITE
+var _mode_left := 0.0
 var _hazards: Array[MeshInstance3D] = []
 var _blink := 0.0
-var tint := Color.WHITE
+var _smoke: CPUParticles3D
 
 
 func _ready() -> void:
@@ -49,8 +54,7 @@ func _build_body() -> void:
 			size = Vector3(2.6, 4.2, 10.5)
 			cruise_speed = 8.5
 		_:
-			if tint == Color.WHITE:
-				tint = StyleKit.FACADES[randi() % StyleKit.FACADES.size()]
+			tint = StyleKit.FACADES[randi() % StyleKit.FACADES.size()]
 	length = size.z
 
 	var col := CollisionShape3D.new()
@@ -60,42 +64,30 @@ func _build_body() -> void:
 	col.position.y = size.y * 0.5 + 0.35
 	add_child(col)
 
-	var chassis := StyleKit.box(size, tint)
-	chassis.position.y = size.y * 0.5 + 0.35
-	add_child(chassis)
+	# Whole car body is one merged mesh: one draw call.
+	var b := StyleKit.Builder.new()
+	var y0 := size.y * 0.5 + 0.35
+	b.box(Transform3D(Basis(), Vector3(0, y0, 0)), size, tint)
 	if kind != Kind.BUS:
-		var top := StyleKit.box(cabin, tint.lightened(0.15))
-		top.position = Vector3(0, size.y + 0.35 + cabin.y * 0.5, 0.2)
-		add_child(top)
-		var glass := StyleKit.box(cabin * Vector3(1.02, 0.6, 0.9), Color("9fd8ff"))
-		glass.position = top.position + Vector3(0, 0.05, 0)
-		add_child(glass)
+		var top_pos := Vector3(0, size.y + 0.35 + cabin.y * 0.5, 0.2)
+		b.box(Transform3D(Basis(), top_pos), cabin, tint.lightened(0.15))
+		b.box(Transform3D(Basis(), top_pos), cabin * Vector3(1.02, 0.6, 0.9), Color("9fd8ff"))
 		if kind == Kind.CAB:
-			var sign_box := StyleKit.box(Vector3(0.8, 0.25, 0.35), Color("ffd23f"))
-			StyleKit.set_glow(sign_box, Color("ffd23f"), 1.5)
-			sign_box.position = top.position + Vector3(0, cabin.y * 0.5 + 0.12, 0)
-			add_child(sign_box)
+			b.box(Transform3D(Basis(), top_pos + Vector3(0, cabin.y * 0.5 + 0.12, 0)),
+				Vector3(0.8, 0.25, 0.35), Color("ffd23f"), 0.6)
 	else:
-		# Double-decker: two bands of windows and a white stripe.
 		for row in [1.6, 3.4]:
-			var band := StyleKit.box(Vector3(2.64, 0.75, 9.6), Color("9fd8ff"))
-			band.position = Vector3(0, row, 0)
-			add_child(band)
-		var stripe := StyleKit.box(Vector3(2.66, 0.18, 10.52), Color("f4efe6"))
-		stripe.position = Vector3(0, 2.45, 0)
-		add_child(stripe)
-
-	# Wheels: chunky dark blocks.
+			b.box(Transform3D(Basis(), Vector3(0, row, 0)), Vector3(2.64, 0.75, 9.6), Color("9fd8ff"))
+		b.box(Transform3D(Basis(), Vector3(0, 2.45, 0)), Vector3(2.66, 0.18, 10.52), Color("f4efe6"))
 	for x in [-1.0, 1.0]:
 		for z in [-1.0, 1.0]:
-			var wheel := StyleKit.box(Vector3(0.4, 0.75, 0.75), StyleKit.color("ink"))
-			wheel.position = Vector3(x * (size.x * 0.5), 0.38, z * (size.z * 0.33))
-			add_child(wheel)
+			b.box(Transform3D(Basis(), Vector3(x * size.x * 0.5, 0.38, z * size.z * 0.33)),
+				Vector3(0.4, 0.75, 0.75), StyleKit.color("ink"))
+	b.flush_to(self, "Body")
 
-	# Hazard lights for when the car is hacked.
 	for x in [-1.0, 1.0]:
 		for z in [-1.0, 1.0]:
-			var lamp := StyleKit.box(Vector3(0.35, 0.22, 0.1), Color("ffb020").darkened(0.6))
+			var lamp := StyleKit.box(HAZARD, Color("ffb020").darkened(0.6))
 			lamp.position = Vector3(x * (size.x * 0.5 - 0.3), size.y * 0.6 + 0.35, z * (size.z * 0.5 + 0.02))
 			add_child(lamp)
 			_hazards.append(lamp)
@@ -112,21 +104,38 @@ func place_on_road(pos: Vector3) -> bool:
 	return true
 
 
-func hack_label() -> String:
-	return "Stall %s" % ["car", "cab", "bus"][kind] if _stall_left <= 0.0 else "Restart engine"
+func hack_actions() -> Array:
+	if mode != Mode.DRIVE:
+		return [Hackable.action("restart", "Restart engine")]
+	return [
+		Hackable.action("stall", "Stall engine", 0.3, 5),
+		Hackable.action("runaway", "Runaway!", 1.2, 15),
+	]
 
 
-func on_hacked() -> String:
-	if _stall_left > 0.0:
-		_stall_left = 0.0
+func on_hack(id: String) -> String:
+	var name_text: String = ["Car", "Cab", "Bus"][kind]
+	match id:
+		"stall":
+			set_mode(Mode.STALLED, 6.0)
+			return "%s engine killed" % name_text
+		"runaway":
+			set_mode(Mode.RUNAWAY, 6.0)
+			return "%s throttle HIJACKED" % name_text
+		_:
+			set_mode(Mode.DRIVE, 0.0)
+			return "%s restarted" % name_text
+
+
+func set_mode(new_mode: Mode, seconds: float) -> void:
+	mode = new_mode
+	_mode_left = seconds
+	if mode == Mode.DRIVE:
 		_set_hazards(false)
-		return "Engine restarted"
-	_stall_left = stall_time
-	return "%s engine killed for %ds" % [["Car", "Cab", "Bus"][kind], int(stall_time)]
 
 
 func is_stalled() -> bool:
-	return _stall_left > 0.0
+	return mode == Mode.STALLED
 
 
 func forward() -> Vector3:
@@ -139,22 +148,28 @@ func _physics_process(delta: float) -> void:
 			return
 
 	var desired := cruise_speed
-	if _stall_left > 0.0:
-		_stall_left -= delta
-		desired = 0.0
-		_blink += delta
-		_set_hazards(fmod(_blink, 0.6) < 0.3)
-		if _stall_left <= 0.0:
-			_set_hazards(false)
-	else:
-		var gap := _gap_ahead()
-		# Ease off from 14 m out, stop about 2 m short of the obstacle.
-		desired = cruise_speed * clampf((gap - 2.0) / 12.0, 0.0, 1.0)
+	match mode:
+		Mode.STALLED:
+			desired = 0.0
+			_blink += delta
+			_set_hazards(fmod(_blink, 0.6) < 0.3)
+		Mode.RUNAWAY:
+			desired = cruise_speed * 2.4
+			var hit := _car_touching_ahead()
+			if hit:
+				_crash(hit)
+		_:
+			desired = cruise_speed * clampf((_gap_ahead() - 2.0) / 12.0, 0.0, 1.0)
+
+	if mode != Mode.DRIVE:
+		_mode_left -= delta
+		if _mode_left <= 0.0:
+			set_mode(Mode.DRIVE, 0.0)
 
 	if desired < speed:
 		speed = maxf(desired, speed - brake * delta)
 	else:
-		speed = minf(desired, speed + accel * delta)
+		speed = minf(desired, speed + accel * (2.5 if mode == Mode.RUNAWAY else 1.0) * delta)
 
 	if speed > 0.01:
 		global_position = agent.move_along_lane(speed * delta)
@@ -165,6 +180,58 @@ func _face_along_lane() -> void:
 	var ahead := agent.test_move_along_lane(1.5)
 	if not ahead.is_equal_approx(global_position):
 		look_at(Vector3(ahead.x, global_position.y, ahead.z), Vector3.UP)
+
+
+func _crash(other: Node3D) -> void:
+	speed = 0.0
+	set_mode(Mode.STALLED, 8.0)
+	if other.has_method("set_mode"):
+		other.speed = 0.0
+		other.set_mode(Mode.STALLED, 8.0)
+	_puff_smoke()
+	var session := Session.of(self)
+	if session:
+		session.add_chaos(25)
+		session.add_heat(0.8)
+		session.say("CRASH! traffic piling up")
+	for ped in get_tree().get_nodes_in_group("pedestrians"):
+		ped.panic_from(global_position, 18.0)
+
+
+func _puff_smoke() -> void:
+	if _smoke == null:
+		_smoke = CPUParticles3D.new()
+		_smoke.emitting = false
+		_smoke.one_shot = true
+		_smoke.amount = 14
+		_smoke.lifetime = 1.6
+		_smoke.explosiveness = 0.8
+		_smoke.mesh = StyleKit.box_mesh(Vector3(0.5, 0.5, 0.5), Color("9a94a8"))
+		_smoke.direction = Vector3.UP
+		_smoke.spread = 40.0
+		_smoke.initial_velocity_min = 2.0
+		_smoke.initial_velocity_max = 4.0
+		_smoke.gravity = Vector3(0, 1.0, 0)
+		_smoke.scale_amount_min = 0.6
+		_smoke.scale_amount_max = 1.4
+		_smoke.position = Vector3(0, 1.5, -length * 0.5)
+		add_child(_smoke)
+	_smoke.restart()
+
+
+## First car whose tail is within reach of our nose, or null.
+func _car_touching_ahead() -> Node3D:
+	var fwd := forward()
+	for node in get_tree().get_nodes_in_group("cars"):
+		if node == self:
+			continue
+		var other := node as Node3D
+		var v := other.global_position - global_position
+		var along := v.dot(fwd)
+		if along > 0.0 and (v - fwd * along).length() < 2.0 \
+				and along - length * 0.5 - other.get("length") * 0.5 < 0.6:
+			return other
+	return null
 
 
 ## Free distance in front of this car's nose before something blocks it.
@@ -181,20 +248,20 @@ func _gap_ahead() -> float:
 		var along := v.dot(fwd)
 		if along <= 0.0 or along > 40.0:
 			continue
-		var lateral := (v - fwd * along).length()
-		if lateral > 2.0:
+		if (v - fwd * along).length() > 2.0:
 			continue
 		var other_half := 0.5
 		if other.has_method("forward"):
 			other_half = other.get("length") * 0.5
 		best = minf(best, along - nose - other_half)
 	for node in get_tree().get_nodes_in_group("stop_lines"):
-		var d: float = node.blocking_distance(pos, fwd)
-		best = minf(best, d - nose)
+		best = minf(best, node.blocking_distance(pos, fwd) - nose)
 	return best
 
 
 func _set_hazards(on: bool) -> void:
 	for lamp in _hazards:
-		StyleKit.set_tint(lamp, Color("ffb020") if on else Color("ffb020").darkened(0.6))
-		StyleKit.set_glow(lamp, Color("ffb020"), 3.0 if on else 0.0)
+		if on:
+			StyleKit.recolor(lamp, HAZARD, Color("ffb020"), 1.0)
+		else:
+			StyleKit.recolor(lamp, HAZARD, Color("ffb020").darkened(0.6))

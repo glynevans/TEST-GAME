@@ -8,3 +8,6 @@ logs/
 .tmp-godot-config/
 .tmp-godot-cache/
 *.tscn.bak
+
+# Exported builds
+build/

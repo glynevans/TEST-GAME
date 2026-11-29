@@ -1,13 +1,13 @@
 class_name StyleKit
 extends RefCounted
-## Shared materials and box-building helpers for the stylised look.
-## Every solid object uses the same toon material; colour is set per object
-## with instance uniforms, so the whole street is a handful of materials.
+## The game's whole look in one place, tuned for WebGL / phones:
+## - one toon material (+ outline pass) for every solid, colour per vertex
+## - static scenery merged into a few big meshes with `Builder`
+## - small dynamic parts use cached single-box meshes from `box()`
 
 const PALETTE := {
 	"ink": Color("1a1024"),
 	"pavement": Color("c9b8a6"),
-	"pavement_dark": Color("a8968a"),
 	"road": Color("3b3450"),
 	"kerb": Color("e8dccb"),
 	"zebra": Color("f4efe6"),
@@ -18,10 +18,16 @@ const PALETTE := {
 	"phone": Color("7ff3ff"),
 	"tree": Color("4caf50"),
 	"trunk": Color("6d4c41"),
+	"pole": Color("2d2a3e"),
+	"lamp": Color("ffe6a8"),
+	"window_lit": Color("ffd88a"),
+	"window_dark": Color("2a2340"),
+	"cash": Color("5dff7a"),
 	"red_light": Color("ff3355"),
 	"amber_light": Color("ffb020"),
 	"green_light": Color("3dff8a"),
 	"hack": Color("7ff3ff"),
+	"heat": Color("ff3355"),
 }
 
 ## Camden-style shopfront colours: loud, painted, saturated.
@@ -31,97 +37,139 @@ const FACADES: Array[Color] = [
 	Color("f72585"), Color("b5179e"), Color("2b2d42"), Color("e9c46a"),
 ]
 
-static var _solid_xray: ShaderMaterial
-static var _solid_plain: ShaderMaterial
-static var _outline_xray: ShaderMaterial
-static var _outline_plain: ShaderMaterial
-static var _glow: ShaderMaterial
-static var _xray_materials: Array[ShaderMaterial] = []
-
-
-static func _ensure() -> void:
-	if _solid_xray != null:
-		return
-	var solid_shader: Shader = load("res://shaders/toon_solid.gdshader")
-	var outline_shader: Shader = load("res://shaders/toon_outline.gdshader")
-	var glow_shader: Shader = load("res://shaders/window_glow.gdshader")
-
-	_outline_xray = ShaderMaterial.new()
-	_outline_xray.shader = outline_shader
-	_outline_plain = ShaderMaterial.new()
-	_outline_plain.shader = outline_shader
-	_outline_plain.set_shader_parameter("xray_enabled", false)
-
-	_solid_xray = ShaderMaterial.new()
-	_solid_xray.shader = solid_shader
-	_solid_xray.next_pass = _outline_xray
-	_solid_plain = ShaderMaterial.new()
-	_solid_plain.shader = solid_shader
-	_solid_plain.set_shader_parameter("xray_enabled", false)
-	_solid_plain.next_pass = _outline_plain
-
-	_glow = ShaderMaterial.new()
-	_glow.shader = glow_shader
-
-	_xray_materials = [_solid_xray, _outline_xray, _glow]
-
-
-## Material for solid boxes. `xray` decides whether it fades out when it
-## blocks the camera's view of the player (buildings yes, ground no).
-static func solid(xray := true) -> ShaderMaterial:
-	_ensure()
-	return _solid_xray if xray else _solid_plain
-
-
-static func glow() -> ShaderMaterial:
-	_ensure()
-	return _glow
-
-
-## Called every frame by the camera rig with the player's position.
-static func update_focus(focus: Vector3, view_dir: Vector3, radius: float) -> void:
-	_ensure()
-	for m in _xray_materials:
-		m.set_shader_parameter("focus_pos", focus)
-		m.set_shader_parameter("view_dir", view_dir)
-		m.set_shader_parameter("xray_radius", radius)
+static var _solid: ShaderMaterial
+static var _outline: ShaderMaterial
+static var _box_cache := {}
 
 
 static func color(name: String) -> Color:
 	return PALETTE.get(name, Color.MAGENTA)
 
 
-## A coloured, outlined box. Centred on its position.
-static func box(size: Vector3, tint: Color, xray := true) -> MeshInstance3D:
-	var mesh := BoxMesh.new()
-	mesh.size = size
+static func facade(rng: RandomNumberGenerator) -> Color:
+	return FACADES[rng.randi() % FACADES.size()]
+
+
+## The shared material. Set `outlined` false for tiny parts (saves a pass).
+static func material() -> ShaderMaterial:
+	if _solid == null:
+		_outline = ShaderMaterial.new()
+		_outline.shader = load("res://shaders/toon_outline.gdshader")
+		_solid = ShaderMaterial.new()
+		_solid.shader = load("res://shaders/toon_solid.gdshader")
+		_solid.next_pass = _outline
+	return _solid
+
+
+## Called every frame by the camera rig with the player's position.
+static func update_focus(focus: Vector3, view_dir: Vector3, radius: float) -> void:
+	material()
+	for m: ShaderMaterial in [_solid, _outline]:
+		m.set_shader_parameter("focus_pos", focus)
+		m.set_shader_parameter("view_dir", view_dir)
+		m.set_shader_parameter("xray_radius", radius)
+
+
+static func instance(mesh: Mesh) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = solid(xray)
-	mi.set_instance_shader_parameter("albedo", tint)
+	mi.material_override = material()
 	return mi
 
 
-static func set_tint(mi: GeometryInstance3D, tint: Color) -> void:
-	mi.set_instance_shader_parameter("albedo", tint)
+## A single cached box mesh. Same args = same mesh object, so swapping a
+## lamp between on/off is just assigning a different cached mesh.
+static func box_mesh(size: Vector3, tint: Color, glow := 0.0, xray := true) -> ArrayMesh:
+	var key := "%s|%s|%s|%s" % [size, tint.to_html(), glow, xray]
+	if not _box_cache.has(key):
+		var b := Builder.new()
+		b.box(Transform3D.IDENTITY, size, tint, glow, xray)
+		_box_cache[key] = b.commit()
+	return _box_cache[key]
 
 
-static func set_glow(mi: GeometryInstance3D, tint: Color, energy: float) -> void:
-	mi.set_instance_shader_parameter("emission", tint)
-	mi.set_instance_shader_parameter("emission_energy", energy)
+static func box(size: Vector3, tint: Color, glow := 0.0, xray := true) -> MeshInstance3D:
+	return instance(box_mesh(size, tint, glow, xray))
 
 
-## Box plus a matching static collider, parented under `parent`.
-static func solid_block(parent: Node3D, size: Vector3, pos: Vector3, tint: Color,
-		xray := true, yaw := 0.0) -> StaticBody3D:
+## Recolour a box made by box(): swaps in the cached mesh for that colour.
+static func recolor(mi: MeshInstance3D, size: Vector3, tint: Color, glow := 0.0) -> void:
+	mi.mesh = box_mesh(size, tint, glow)
+
+
+## Static collider with no visuals (visuals go into a merged Builder mesh).
+static func collider(parent: Node3D, t: Transform3D, size: Vector3) -> StaticBody3D:
 	var body := StaticBody3D.new()
-	body.position = pos
-	body.rotation.y = yaw
+	body.transform = t
 	var shape := CollisionShape3D.new()
 	var box_shape := BoxShape3D.new()
 	box_shape.size = size
 	shape.shape = box_shape
 	body.add_child(shape)
-	body.add_child(box(size, tint, xray))
 	parent.add_child(body)
 	return body
+
+
+## Accumulates coloured boxes into one ArrayMesh (one draw call + outline).
+class Builder:
+	extends RefCounted
+
+	const FACES := [
+		# normal, then the 4 corner signs in counter-clockwise order
+		[Vector3.RIGHT, [Vector3(1, -1, 1), Vector3(1, -1, -1), Vector3(1, 1, -1), Vector3(1, 1, 1)]],
+		[Vector3.LEFT, [Vector3(-1, -1, -1), Vector3(-1, -1, 1), Vector3(-1, 1, 1), Vector3(-1, 1, -1)]],
+		[Vector3.UP, [Vector3(-1, 1, 1), Vector3(1, 1, 1), Vector3(1, 1, -1), Vector3(-1, 1, -1)]],
+		[Vector3.DOWN, [Vector3(-1, -1, -1), Vector3(1, -1, -1), Vector3(1, -1, 1), Vector3(-1, -1, 1)]],
+		[Vector3.BACK, [Vector3(-1, -1, 1), Vector3(1, -1, 1), Vector3(1, 1, 1), Vector3(-1, 1, 1)]],
+		[Vector3.FORWARD, [Vector3(1, -1, -1), Vector3(-1, -1, -1), Vector3(-1, 1, -1), Vector3(1, 1, -1)]],
+	]
+
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var uv := PackedVector2Array()
+	var uv2 := PackedVector2Array()
+	var indices := PackedInt32Array()
+
+	func box(t: Transform3D, size: Vector3, tint: Color, glow := 0.0, xray := true) -> void:
+		var half := size * 0.5
+		var rot := t.basis.orthonormalized()
+		var c := tint.srgb_to_linear()
+		c.a = glow
+		var flag := 0.0 if xray else 1.0
+		for face: Array in FACES:
+			var base := verts.size()
+			var n: Vector3 = rot * (face[0] as Vector3)
+			for corner: Vector3 in face[1]:
+				verts.append(t * (corner * half))
+				normals.append(n)
+				colors.append(c)
+				var push: Vector3 = rot * corner
+				uv.append(Vector2(push.x, push.y))
+				uv2.append(Vector2(push.z, flag))
+			indices.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
+
+	func is_empty() -> bool:
+		return verts.is_empty()
+
+	func commit() -> ArrayMesh:
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_COLOR] = colors
+		arrays[Mesh.ARRAY_TEX_UV] = uv
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2
+		arrays[Mesh.ARRAY_INDEX] = indices
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		return mesh
+
+	## Commit and add as a MeshInstance3D under `parent`.
+	func flush_to(parent: Node, name := "Batch") -> MeshInstance3D:
+		if is_empty():
+			return null
+		var mi := StyleKit.instance(commit())
+		mi.name = name
+		parent.add_child(mi)
+		return mi

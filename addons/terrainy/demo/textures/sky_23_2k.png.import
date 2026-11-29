@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://c30o87vyn3121"
 path.s3tc="res://.godot/imported/sky_23_2k.png-95dcddc1d52370fa396f48e35fa0d491.s3tc.ctex"
+path.etc2="res://.godot/imported/sky_23_2k.png-95dcddc1d52370fa396f48e35fa0d491.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://addons/terrainy/demo/textures/sky_23_2k.png"
-dest_files=["res://.godot/imported/sky_23_2k.png-95dcddc1d52370fa396f48e35fa0d491.s3tc.ctex"]
+dest_files=["res://.godot/imported/sky_23_2k.png-95dcddc1d52370fa396f48e35fa0d491.s3tc.ctex", "res://.godot/imported/sky_23_2k.png-95dcddc1d52370fa396f48e35fa0d491.etc2.ctex"]
 
 [params]
 

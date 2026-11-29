@@ -1,16 +1,23 @@
 extends Node3D
-## Stage 1 grey-box: one block of Camden built entirely from code.
-## A one-way traffic loop (RoadGenerator) runs round a block of painted
-## shopfronts with a market yard in the middle, a rail bridge over the
-## road, two hackable pedestrian lights and hackable traffic.
+## One block of Camden, built from code from a fixed seed.
+## A one-way RoadGenerator loop runs round painted shopfronts with a market
+## yard in the middle. Hackable devices are scattered through it.
 ##
-## Everything is generated from a fixed seed so the layout is repeatable.
-## Stage 3 replaces these boxes with voxel models; the layout code stays.
+## Web/phone budget: static scenery is merged into one mesh per row (plus a
+## separate "lit" mesh per row that the blackout hides), so the whole block
+## draws in a few dozen calls.
 
 const CarScript := preload("res://scripts/traffic/city_car.gd")
 const LightScript := preload("res://scripts/traffic/traffic_light.gd")
 const PlayerScript := preload("res://scripts/player/player.gd")
 const HudScript := preload("res://scripts/ui/hud.gd")
+const TouchScript := preload("res://scripts/ui/touch_controls.gd")
+const LampScript := preload("res://scripts/devices/street_lamp.gd")
+const JunctionScript := preload("res://scripts/devices/junction_box.gd")
+const AtmScript := preload("res://scripts/devices/cash_machine.gd")
+const HydrantScript := preload("res://scripts/devices/hydrant.gd")
+const ReaderScript := preload("res://scripts/devices/card_reader.gd")
+const PedScript := preload("res://scripts/npc/pedestrian.gd")
 
 ## Loop centreline: a rounded rectangle, half-size A x B, corner radius R.
 const A := 58.0
@@ -22,20 +29,35 @@ const ROAD_HALF := LANE_WIDTH + SHOULDER          # two lanes, one way
 const PAVEMENT := 5.0
 const FRONT := ROAD_HALF + PAVEMENT                 # building line from centreline
 
+const SHOP_NAMES := [
+	"VINYL", "BOOTS", "TATTOO", "NOODLES", "VINTAGE", "RECORDS", "PUNK",
+	"CAFE", "GUITARS", "KEBAB", "NEON", "THRIFT", "COMICS", "PIERCING",
+]
+
 @export var world_seed := 1975
 @export var car_count := 11
+@export var pedestrian_count := 18
 
 var rng := RandomNumberGenerator.new()
+var low_spec := false
+var session: Session
 var road_manager: RoadManager
 var road_container: RoadContainer
 var traffic_root: Node3D
 var player: CharacterBody3D
 var camera_rig: IsoCameraRig
 var hud: CanvasLayer
+var touch: CanvasLayer
 var lights: Array[Node3D] = []
 ## +1 if AI lanes run in the direction of increasing loop distance, else -1.
 var traffic_sign := 1.0
-var _flat_mm: Dictionary = {}   # MultiMesh batches for kerbs, windows, stripes
+
+var _env: Environment
+var _sun: DirectionalLight3D
+var _lit_meshes: Array[MeshInstance3D] = []   # hidden during a blackout
+var _blackout_left := 0.0
+var _street := StyleKit.Builder.new()           # kerbs, paint (no x-ray)
+var _props := StyleKit.Builder.new()            # poles, trees, stalls
 
 
 func _enter_tree() -> void:
@@ -45,6 +67,12 @@ func _enter_tree() -> void:
 func _ready() -> void:
 	rng.seed = world_seed
 	seed(world_seed)
+	low_spec = Controls.is_touch_device()
+	if low_spec:
+		pedestrian_count = 10
+	session = Session.new()
+	session.name = "Session"
+	add_child(session)
 	_build_environment()
 	_build_ground()
 	_build_road()
@@ -53,19 +81,25 @@ func _ready() -> void:
 	_build_market()
 	_build_bridge()
 	_build_street_props()
+	_build_devices()
 	_build_player_and_camera()
-	_flush_batches()
 	# RoadGenerator finishes lane setup over the next frames.
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	_detect_traffic_direction()
 	_build_traffic_lights()
-	_flush_batches()
+	_street.flush_to(self, "StreetPaint")
+	_props.flush_to(self, "Props")
 	_spawn_traffic()
+	_spawn_pedestrians()
 	hud = HudScript.new()
 	hud.name = "HUD"
 	add_child(hud)
 	hud.bind(self)
+	touch = TouchScript.new()
+	touch.name = "TouchControls"
+	add_child(touch)
+	touch.bind(self)
 
 
 # --------------------------------------------------------------------------
@@ -76,8 +110,7 @@ func loop_length() -> float:
 	return 4.0 * (A - R) + 4.0 * (B - R) + TAU * R
 
 
-## Position and travel tangent at distance s along the loop (clockwise when
-## seen from above with +x right and +z down the screen).
+## Position and travel tangent at distance s along the loop.
 func loop_sample(s: float) -> Array[Vector3]:
 	s = fposmod(s, loop_length())
 	var lx := 2.0 * (A - R)
@@ -101,9 +134,7 @@ func loop_sample(s: float) -> Array[Vector3]:
 				return [seg[1] + dir * s, dir]
 			var angle: float = seg[2] + s / R
 			var centre: Vector3 = seg[1]
-			var pos := centre + Vector3(cos(angle), 0, sin(angle)) * R
-			var tangent := Vector3(-sin(angle), 0, cos(angle))
-			return [pos, tangent]
+			return [centre + Vector3(cos(angle), 0, sin(angle)) * R, Vector3(-sin(angle), 0, cos(angle))]
 		s -= seg_len
 	return [Vector3(-(A - R), 0, -B), Vector3.RIGHT]
 
@@ -111,19 +142,14 @@ func loop_sample(s: float) -> Array[Vector3]:
 ## Offset sideways from the centreline. +side = outer edge of the loop.
 func loop_offset(s: float, side: float) -> Vector3:
 	var sample := loop_sample(s)
-	var outward := Vector3.UP.cross(sample[1]).normalized()
-	return sample[0] + outward * side
+	return sample[0] + Vector3.UP.cross(sample[1]).normalized() * side
 
 
 func _loop_key_distances() -> Array[float]:
-	var lx := 2.0 * (A - R)
-	var lz := 2.0 * (B - R)
-	var arc := PI * 0.5 * R
 	var out: Array[float] = []
 	var cursor := 0.0
-	for pair in [[lx, true], [arc, false], [lz, true], [arc, false],
-			[lx, true], [arc, false], [lz, true], [arc, false]]:
-		var length: float = pair[0]
+	var arc := PI * 0.5 * R
+	for length in [2.0 * (A - R), arc, 2.0 * (B - R), arc, 2.0 * (A - R), arc, 2.0 * (B - R), arc]:
 		out.append(cursor)
 		out.append(cursor + length * 0.5)
 		cursor += length
@@ -131,43 +157,75 @@ func _loop_key_distances() -> Array[float]:
 
 
 # --------------------------------------------------------------------------
-# Look
+# Look and blackout
 # --------------------------------------------------------------------------
 
 func _build_environment() -> void:
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("2a1d3d")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("8f7fd6")
-	env.ambient_light_energy = 0.75
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = true
-	env.glow_intensity = 0.7
-	env.glow_bloom = 0.05
-	env.glow_hdr_threshold = 1.0
-	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.15
-	env.adjustment_contrast = 1.05
+	_env = Environment.new()
+	_env.background_mode = Environment.BG_COLOR
+	_env.background_color = Color("2a1d3d")
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_env.ambient_light_color = Color("8f7fd6")
+	_env.ambient_light_energy = 1.05
+	_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	_env.glow_enabled = not low_spec
+	_env.glow_intensity = 0.7
+	_env.glow_bloom = 0.05
+	_env.glow_hdr_threshold = 1.0
 	var world_env := WorldEnvironment.new()
-	world_env.environment = env
+	world_env.environment = _env
 	add_child(world_env)
 
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.light_color = Color("ffcf9e")
-	sun.light_energy = 1.7
-	sun.rotation_degrees = Vector3(-52, 38, 0)
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 110.0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.shadow_blur = 1.5
-	add_child(sun)
+	_sun = DirectionalLight3D.new()
+	_sun.name = "Sun"
+	_sun.light_color = Color("ffcf9e")
+	_sun.light_energy = 1.7
+	_sun.rotation_degrees = Vector3(-52, 38, 0)
+	# Shadows are the most expensive thing on a phone GPU: desktop only.
+	_sun.shadow_enabled = not low_spec
+	_sun.directional_shadow_max_distance = 110.0
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun.shadow_blur = 1.5
+	add_child(_sun)
+	if low_spec:
+		get_viewport().scaling_3d_scale = 0.8
+
+
+func blackout_active() -> bool:
+	return _blackout_left > 0.0
+
+
+func blackout(seconds: float) -> void:
+	_blackout_left = seconds
+	_set_power(false)
+	for ped in get_tree().get_nodes_in_group("pedestrians"):
+		if rng.randf() < 0.5:
+			ped.panic_from(ped.global_position, 1.0)
+
+
+func _set_power(on: bool) -> void:
+	for mi in _lit_meshes:
+		mi.visible = on
+	for lamp in get_tree().get_nodes_in_group("street_lamps"):
+		lamp.set_power(on)
+	var tw := create_tween().set_parallel()
+	tw.tween_property(_env, "ambient_light_energy", 1.05 if on else 0.45, 0.6)
+	tw.tween_property(_sun, "light_energy", 1.7 if on else 0.7, 0.6)
+
+
+func _process(delta: float) -> void:
+	if _blackout_left > 0.0:
+		_blackout_left -= delta
+		if _blackout_left <= 0.0:
+			_set_power(true)
+			session.say("Power restored")
 
 
 func _build_ground() -> void:
-	StyleKit.solid_block(self, Vector3(420, 1, 420), Vector3(0, -0.53, 0),
-		StyleKit.color("pavement"), false)
+	var g := StyleKit.Builder.new()
+	g.box(Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420), StyleKit.color("pavement"), 0.0, false)
+	g.flush_to(self, "Ground")
+	StyleKit.collider(self, Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420))
 
 
 # --------------------------------------------------------------------------
@@ -198,8 +256,7 @@ func _build_road() -> void:
 		var rp := RoadPoint.new()
 		rp.name = "RP_%02d" % i
 		var z: Vector3 = sample[1]
-		var x := Vector3.UP.cross(z).normalized()
-		rp.transform = Transform3D(Basis(x, Vector3.UP, z), sample[0])
+		rp.transform = Transform3D(Basis(Vector3.UP.cross(z).normalized(), Vector3.UP, z), sample[0])
 		rp.traffic_dir = [RoadPoint.LaneDir.FORWARD, RoadPoint.LaneDir.FORWARD]
 		rp.lane_width = LANE_WIDTH
 		rp.shoulder_width_l = SHOULDER
@@ -215,14 +272,10 @@ func _build_road() -> void:
 	for i in points.size():
 		var prev_d := dists[(i - 1 + dists.size()) % dists.size()]
 		var next_d := dists[(i + 1) % dists.size()]
-		var to_prev := fposmod(dists[i] - prev_d, total)
-		var to_next := fposmod(next_d - dists[i], total)
-		points[i].prior_mag = to_prev / 3.0
-		points[i].next_mag = to_next / 3.0
-
+		points[i].prior_mag = fposmod(dists[i] - prev_d, total) / 3.0
+		points[i].next_mag = fposmod(next_d - dists[i], total) / 3.0
 	for i in points.size():
-		var nxt := points[(i + 1) % points.size()]
-		points[i].connect_roadpoint(RoadPoint.PointInit.NEXT, nxt, RoadPoint.PointInit.PRIOR)
+		points[i].connect_roadpoint(RoadPoint.PointInit.NEXT, points[(i + 1) % points.size()], RoadPoint.PointInit.PRIOR)
 	road_container.rebuild_segments(true)
 
 	traffic_root = Node3D.new()
@@ -246,7 +299,6 @@ func _detect_traffic_direction() -> void:
 	var lane := lanes[0]
 	var a := lane.to_global(lane.curve.sample_baked(0.0))
 	var b := lane.to_global(lane.curve.sample_baked(1.0))
-	# Find the loop tangent near that lane start.
 	var best_s := 0.0
 	var best_d := INF
 	var s := 0.0
@@ -256,8 +308,7 @@ func _detect_traffic_direction() -> void:
 			best_d = d
 			best_s = s
 		s += 1.0
-	var tangent: Vector3 = loop_sample(best_s)[1]
-	traffic_sign = 1.0 if (b - a).dot(tangent) >= 0.0 else -1.0
+	traffic_sign = 1.0 if (b - a).dot(loop_sample(best_s)[1]) >= 0.0 else -1.0
 
 
 func _spawn_traffic() -> void:
@@ -265,14 +316,26 @@ func _spawn_traffic() -> void:
 	var kinds: Array[int] = [2, 1, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0]
 	for i in car_count:
 		var s := total * float(i) / car_count + rng.randf_range(-3.0, 3.0)
-		var side := (LANE_WIDTH * 0.5) * (1.0 if i % 2 == 0 else -1.0)
 		var car := CarScript.new()
 		car.kind = kinds[i % kinds.size()]
 		car.name = "Car_%02d" % i
 		traffic_root.add_child(car)
-		if not car.place_on_road(loop_offset(s, side) + Vector3.UP * 0.05):
+		var lane_side := (LANE_WIDTH * 0.5) * (1.0 if i % 2 == 0 else -1.0)
+		if not car.place_on_road(loop_offset(s, lane_side) + Vector3.UP * 0.05):
 			push_warning("Could not place %s on a lane" % car.name)
 			car.queue_free()
+
+
+func _spawn_pedestrians() -> void:
+	var total := loop_length()
+	for i in pedestrian_count:
+		var ped := PedScript.new()
+		ped.name = "Ped_%02d" % i
+		ped.world = self
+		ped.s = total * float(i) / pedestrian_count + rng.randf_range(0.0, 8.0)
+		ped.side = (FRONT - 1.6) * (1.0 if i % 2 == 0 else -1.0)
+		ped.direction = 1.0 if rng.randf() < 0.5 else -1.0
+		add_child(ped)
 
 
 func _build_traffic_lights() -> void:
@@ -280,9 +343,8 @@ func _build_traffic_lights() -> void:
 	var lx := 2.0 * (A - R)
 	var arc := PI * 0.5 * R
 	var lz := 2.0 * (B - R)
-	var spots := [lx * 0.3, lx + lz + arc * 2.0 + lx * 0.6]
-	for i in spots.size():
-		var s: float = spots[i]
+	for i in 2:
+		var s: float = [lx * 0.3, lx + lz + arc * 2.0 + lx * 0.6][i]
 		var sample := loop_sample(s)
 		var light: Node3D = LightScript.new()
 		light.name = "CrossingLight_%d" % i
@@ -293,12 +355,10 @@ func _build_traffic_lights() -> void:
 		light.stop_dir = sample[1] * traffic_sign
 		light.road_half_width = ROAD_HALF
 		lights.append(light)
-		# Zebra crossing.
+		var stripe_basis := Basis.looking_at(sample[1], Vector3.UP)
 		for k in range(-4, 5):
-			var stripe_pos := loop_offset(s, k * 1.1)
-			_batch_flat("zebra", Transform3D(
-				Basis.looking_at(sample[1], Vector3.UP) * Basis.from_scale(Vector3(0.55, 0.02, 3.0)),
-				stripe_pos + Vector3.UP * 0.03), Color(StyleKit.color("zebra"), 0.0))
+			_street.box(Transform3D(stripe_basis, loop_offset(s, k * 1.1) + Vector3.UP * 0.03),
+				Vector3(0.55, 0.02, 3.0), StyleKit.color("zebra"), 0.0, false)
 
 
 # --------------------------------------------------------------------------
@@ -307,20 +367,17 @@ func _build_traffic_lights() -> void:
 
 func _build_road_paint() -> void:
 	var total := loop_length()
-	var s := 0.0
 	var step := 2.0
+	var s := 0.0
 	var i := 0
 	while s < total:
-		var sample := loop_sample(s + step * 0.5)
-		var basis := Basis.looking_at(sample[1], Vector3.UP)
+		var basis := Basis.looking_at(loop_sample(s + step * 0.5)[1], Vector3.UP)
 		for side in [-1.0, 1.0]:
-			var pos := loop_offset(s + step * 0.5, side * (ROAD_HALF + 0.2))
-			# Curved kerbs on the inside of corners are shorter.
-			_batch_flat("kerb", Transform3D(basis * Basis.from_scale(Vector3(0.45, 0.22, step * 1.4)),
-				pos + Vector3.UP * 0.08), Color(StyleKit.color("kerb"), 0.0))
+			_street.box(Transform3D(basis, loop_offset(s + step * 0.5, side * (ROAD_HALF + 0.2)) + Vector3.UP * 0.08),
+				Vector3(0.45, 0.22, step * 1.4), StyleKit.color("kerb"), 0.0, false)
 		if i % 3 == 0:
-			_batch_flat("dash", Transform3D(basis * Basis.from_scale(Vector3(0.22, 0.02, 2.4)),
-				loop_offset(s, 0.0) + Vector3.UP * 0.03), Color(StyleKit.color("zebra"), 0.0))
+			_street.box(Transform3D(basis, loop_offset(s, 0.0) + Vector3.UP * 0.03),
+				Vector3(0.22, 0.02, 2.4), StyleKit.color("zebra"), 0.0, false)
 		s += step
 		i += 1
 
@@ -329,60 +386,52 @@ func _build_buildings() -> void:
 	var lx := A - R
 	var lz := B - R
 	# Outer rows face inward onto the loop; inner rows face outward.
-	_build_row(Vector3(-lx + 3, 0, -B - FRONT), Vector3.RIGHT, Vector3.FORWARD, 2 * lx - 6, 12.0)
-	_build_row(Vector3(A + FRONT, 0, -lz + 3), Vector3.BACK, Vector3.RIGHT, 2 * lz - 6, 12.0)
-	_build_row(Vector3(lx - 3, 0, B + FRONT), Vector3.LEFT, Vector3.BACK, 2 * lx - 6, 12.0)
-	_build_row(Vector3(-A - FRONT, 0, lz - 3), Vector3.FORWARD, Vector3.LEFT, 2 * lz - 6, 12.0)
-
+	_build_row("OuterN", Vector3(-lx + 3, 0, -B - FRONT), Vector3.RIGHT, Vector3.FORWARD, 2 * lx - 6, 12.0)
+	_build_row("OuterE", Vector3(A + FRONT, 0, -lz + 3), Vector3.BACK, Vector3.RIGHT, 2 * lz - 6, 12.0)
+	_build_row("OuterS", Vector3(lx - 3, 0, B + FRONT), Vector3.LEFT, Vector3.BACK, 2 * lx - 6, 12.0)
+	_build_row("OuterW", Vector3(-A - FRONT, 0, lz - 3), Vector3.FORWARD, Vector3.LEFT, 2 * lz - 6, 12.0)
 	# Inner block. The south side has a gap: the way into the market.
-	_build_row(Vector3(-lx, 0, -B + FRONT), Vector3.RIGHT, Vector3.BACK, 2 * lx, 9.0)
-	_build_row(Vector3(A - FRONT, 0, -lz), Vector3.BACK, Vector3.LEFT, 2 * lz, 9.0)
-	_build_row(Vector3(lx, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
-	_build_row(Vector3(-7, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
-	_build_row(Vector3(-A + FRONT, 0, lz), Vector3.FORWARD, Vector3.RIGHT, 2 * lz, 9.0)
+	_build_row("InnerN", Vector3(-lx, 0, -B + FRONT), Vector3.RIGHT, Vector3.BACK, 2 * lx, 9.0)
+	_build_row("InnerE", Vector3(A - FRONT, 0, -lz), Vector3.BACK, Vector3.LEFT, 2 * lz, 9.0)
+	_build_row("InnerSE", Vector3(lx, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
+	_build_row("InnerSW", Vector3(-7, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
+	_build_row("InnerW", Vector3(-A + FRONT, 0, lz), Vector3.FORWARD, Vector3.RIGHT, 2 * lz, 9.0)
 
 
-const SHOP_NAMES := [
-	"VINYL", "BOOTS", "TATTOO", "NOODLES", "VINTAGE", "RECORDS", "PUNK",
-	"CAFE", "GUITARS", "KEBAB", "NEON", "THRIFT", "COMICS", "PIERCING",
-]
-
-
-## A row of shop buildings. `start` is on the building line, `dir` runs along
-## the row, `out` points away from the road (into the buildings).
-func _build_row(start: Vector3, dir: Vector3, out: Vector3, length: float, depth: float) -> void:
+## A row of shops merged into one mesh (+ one mesh of lit windows).
+## `start` is on the building line, `dir` runs along the row, `out` points
+## away from the road.
+func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, length: float, depth: float) -> void:
+	var solid := StyleKit.Builder.new()
+	var lit := StyleKit.Builder.new()
+	var row := Node3D.new()
+	row.name = row_name
+	add_child(row)
 	var x := 0.0
 	while x < length - 3.0:
 		var w := minf(rng.randf_range(6.0, 12.0), length - x)
 		var h := rng.randf_range(8.0, 17.0)
 		var centre := start + dir * (x + w * 0.5) + out * (depth * 0.5)
-		_build_shop(centre, out, w, h, depth)
+		_build_shop(row, solid, lit, Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre), w, h, depth)
 		x += w
+	solid.flush_to(row, "Shops")
+	var lit_mi := lit.flush_to(row, "LitWindows")
+	if lit_mi:
+		_lit_meshes.append(lit_mi)
 
 
-func _build_shop(centre: Vector3, out: Vector3, w: float, h: float, d: float) -> void:
-	var lot := Node3D.new()
-	lot.position = centre
-	lot.rotation.y = atan2(out.x, out.z)
-	add_child(lot)
-	var facade: Color = StyleKit.FACADES[rng.randi() % StyleKit.FACADES.size()]
-	StyleKit.solid_block(lot, Vector3(w - 0.15, h, d), Vector3(0, h * 0.5, 0), facade)
-
-	# Parapet cap.
-	var cap := StyleKit.box(Vector3(w + 0.1, 0.45, d + 0.3), facade.darkened(0.35))
-	cap.position = Vector3(0, h + 0.2, 0)
-	lot.add_child(cap)
-	if rng.randf() < 0.4:
-		var unit := StyleKit.box(Vector3(2.0, 1.2, 2.0), Color("9a9ab0"))
-		unit.position = Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 1.0, 0)
-		lot.add_child(unit)
-
+func _build_shop(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, lot: Transform3D,
+		w: float, h: float, d: float) -> void:
+	var facade := StyleKit.facade(rng)
 	var front_z := -d * 0.5
-	# Shop sign band and lit shop window at street level.
-	var band_color: Color = StyleKit.FACADES[rng.randi() % StyleKit.FACADES.size()]
-	var band := StyleKit.box(Vector3(w - 0.6, 1.0, 0.35), band_color)
-	band.position = Vector3(0, 3.5, front_z - 0.15)
-	lot.add_child(band)
+	solid.box(lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0)), Vector3(w - 0.15, h, d), facade)
+	StyleKit.collider(row, lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0)), Vector3(w - 0.15, h, d))
+	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3), facade.darkened(0.35))
+	if rng.randf() < 0.4:
+		solid.box(lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 1.0, 0)),
+			Vector3(2.0, 1.2, 2.0), Color("9a9ab0"))
+	solid.box(lot * Transform3D(Basis(), Vector3(0, 3.5, front_z - 0.15)), Vector3(w - 0.6, 1.0, 0.35), StyleKit.facade(rng))
+
 	var label := Label3D.new()
 	label.text = SHOP_NAMES[rng.randi() % SHOP_NAMES.size()]
 	label.font_size = 96
@@ -390,51 +439,41 @@ func _build_shop(centre: Vector3, out: Vector3, w: float, h: float, d: float) ->
 	label.outline_size = 18
 	label.modulate = Color("fff6e0")
 	label.outline_modulate = StyleKit.color("ink")
-	label.position = Vector3(0, 3.5, front_z - 0.36)
-	label.rotation.y = PI
+	label.transform = lot * Transform3D(Basis(Vector3.UP, PI), Vector3(0, 3.5, front_z - 0.36))
 	label.shaded = false
-	lot.add_child(label)
+	row.add_child(label)
 
-	var window := StyleKit.box(Vector3(w - 1.6, 2.1, 0.12), Color("ffd88a"))
-	StyleKit.set_glow(window, Color("ffb35c"), 0.9)
-	window.position = Vector3(0, 1.4, front_z - 0.05)
-	lot.add_child(window)
-
-	# Upper-floor windows, batched into one MultiMesh for the whole level.
+	# Shop window and upper windows: lit ones go in the blackout mesh.
+	lit.box(lot * Transform3D(Basis(), Vector3(0, 1.4, front_z - 0.05)), Vector3(w - 1.6, 2.1, 0.12), StyleKit.color("window_lit"), 0.5)
+	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, front_z - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
 	var cols := maxi(1, int(w / 2.6))
 	var floor_y := 5.6
 	while floor_y < h - 1.6:
 		for c in cols:
-			var wx := (c - (cols - 1) * 0.5) * (w / cols)
-			var lit := rng.randf() < 0.35
-			var tint := Color("ffd88a", 1.0) if lit else Color("2a2340", 0.0)
-			var t := lot.global_transform * Transform3D(
-				Basis().scaled(Vector3(1.1, 1.5, 0.12)), Vector3(wx, floor_y, front_z - 0.07))
-			_batch_flat("window", t, tint)
+			var t := lot * Transform3D(Basis(), Vector3((c - (cols - 1) * 0.5) * (w / cols), floor_y, front_z - 0.07))
+			if rng.randf() < 0.35:
+				lit.box(t, Vector3(1.1, 1.5, 0.12), StyleKit.color("window_lit"), 0.6)
+			else:
+				solid.box(t, Vector3(1.1, 1.5, 0.12), StyleKit.color("window_dark"))
 		floor_y += 3.2
+
+	# Cash machine in some shopfronts.
+	if rng.randf() < 0.2 and w > 7.0:
+		var atm: Node3D = AtmScript.new()
+		atm.transform = lot * Transform3D(Basis(), Vector3(w * 0.5 - 1.0, 0, front_z - 0.15))
+		row.add_child(atm)
 
 	# Now and then, a giant boot over the shop: Camden's oversized signage.
 	if rng.randf() < 0.12:
-		var boot := Node3D.new()
-		boot.position = Vector3(rng.randf_range(-w * 0.2, w * 0.2), 5.2, front_z - 1.3)
-		lot.add_child(boot)
+		var boot := lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.2, w * 0.2), 5.2, front_z - 1.3))
 		var leather := Color("161320")
-		var shaft := StyleKit.box(Vector3(1.6, 2.6, 1.6), leather)
-		shaft.position = Vector3(0, 1.3, 0)
-		boot.add_child(shaft)
-		var toe := StyleKit.box(Vector3(1.6, 1.0, 3.0), leather)
-		toe.position = Vector3(0, 0.5, -0.7)
-		boot.add_child(toe)
-		var sole := StyleKit.box(Vector3(1.75, 0.3, 3.15), Color("f4efe6"))
-		sole.position = Vector3(0, 0.0, -0.7)
-		boot.add_child(sole)
-		var laces := StyleKit.box(Vector3(0.5, 1.8, 0.1), Color("ff3355"))
-		laces.position = Vector3(0, 1.6, -0.82)
-		boot.add_child(laces)
+		solid.box(boot * Transform3D(Basis(), Vector3(0, 1.3, 0)), Vector3(1.6, 2.6, 1.6), leather)
+		solid.box(boot * Transform3D(Basis(), Vector3(0, 0.5, -0.7)), Vector3(1.6, 1.0, 3.0), leather)
+		solid.box(boot * Transform3D(Basis(), Vector3(0, 0.0, -0.7)), Vector3(1.75, 0.3, 3.15), Color("f4efe6"))
+		solid.box(boot * Transform3D(Basis(), Vector3(0, 1.6, -0.82)), Vector3(0.5, 1.8, 0.1), Color("ff3355"))
 
 
 func _build_market() -> void:
-	# Stalls in the yard inside the block.
 	var inner_x := A - FRONT - 9.0
 	var inner_z := B - FRONT - 9.0
 	var x := -inner_x + 4.0
@@ -442,48 +481,36 @@ func _build_market() -> void:
 		for z in [-inner_z + 4.0, -1.5, inner_z - 7.0]:
 			if rng.randf() < 0.15:
 				continue
-			var stall := Node3D.new()
-			stall.position = Vector3(x, 0, z)
-			add_child(stall)
-			var canopy_a: Color = StyleKit.FACADES[rng.randi() % StyleKit.FACADES.size()]
-			StyleKit.solid_block(stall, Vector3(3.2, 1.0, 1.6), Vector3(0, 0.5, 0), Color("8d6e63"))
+			var stall := Transform3D(Basis(), Vector3(x, 0, z))
+			var canopy := StyleKit.facade(rng)
+			_props.box(stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6), Color("8d6e63"))
+			StyleKit.collider(self, stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6))
 			for post_x in [-1.5, 1.5]:
-				var post := StyleKit.box(Vector3(0.15, 2.6, 0.15), Color("3e2f2a"))
-				post.position = Vector3(post_x, 1.3, -0.7)
-				stall.add_child(post)
+				_props.box(stall * Transform3D(Basis(), Vector3(post_x, 1.3, -0.7)), Vector3(0.15, 2.6, 0.15), Color("3e2f2a"))
 			for k in 4:
-				var stripe := StyleKit.box(Vector3(0.8, 0.2, 2.2),
-					canopy_a if k % 2 == 0 else Color("f4efe6"))
-				stripe.position = Vector3(-1.2 + k * 0.8, 2.7, -0.3)
-				stripe.rotation.x = -0.2
-				stall.add_child(stripe)
+				_props.box(stall * Transform3D(Basis(Vector3.RIGHT, -0.2), Vector3(-1.2 + k * 0.8, 2.7, -0.3)),
+					Vector3(0.8, 0.2, 2.2), canopy if k % 2 == 0 else Color("f4efe6"))
+			if rng.randf() < 0.5:
+				var reader: Node3D = ReaderScript.new()
+				reader.position = stall.origin + Vector3(0.9, 1.0, 0.5)
+				add_child(reader)
 		x += 5.0
-	# String lights over the yard.
+	# String lights over the yard (part of the blackout).
+	var bulbs := StyleKit.Builder.new()
 	for i in 12:
-		var bulb := StyleKit.box(Vector3(0.25, 0.25, 0.25), Color("ffe08a"))
-		StyleKit.set_glow(bulb, Color("ffcf6a"), 3.0)
-		bulb.position = Vector3(lerpf(-inner_x, inner_x, i / 11.0), 5.0 + sin(i * 0.9) * 0.3, 0.5)
-		add_child(bulb)
-	var lamp := OmniLight3D.new()
-	lamp.light_color = Color("ffcf6a")
-	lamp.omni_range = 22.0
-	lamp.light_energy = 1.2
-	lamp.position = Vector3(0, 6, 0)
-	add_child(lamp)
+		bulbs.box(Transform3D(Basis(), Vector3(lerpf(-inner_x, inner_x, i / 11.0), 5.0 + sin(i * 0.9) * 0.3, 0.5)),
+			Vector3(0.25, 0.25, 0.25), Color("ffe08a"), 1.0)
+	_lit_meshes.append(bulbs.flush_to(self, "StringLights"))
 
 
 func _build_bridge() -> void:
-	# Railway bridge over the east side of the loop.
-	var bridge := Node3D.new()
-	bridge.name = "RailBridge"
-	bridge.position = Vector3(A, 0, 0)
-	add_child(bridge)
+	var at := Transform3D(Basis(), Vector3(A, 0, 0))
 	var iron := Color("2b4a5c")
 	for side in [-1.0, 1.0]:
-		StyleKit.solid_block(bridge, Vector3(1.6, 6.6, 6.0), Vector3(side * (FRONT - 0.5), 3.3, 0), iron.darkened(0.2))
-	var deck := StyleKit.box(Vector3(FRONT * 2.0 + 4.0, 1.6, 6.4), iron)
-	deck.position = Vector3(0, 7.4, 0)
-	bridge.add_child(deck)
+		var pier := at * Transform3D(Basis(), Vector3(side * (FRONT - 0.5), 3.3, 0))
+		_props.box(pier, Vector3(1.6, 6.6, 6.0), iron.darkened(0.2))
+		StyleKit.collider(self, pier, Vector3(1.6, 6.6, 6.0))
+	_props.box(at * Transform3D(Basis(), Vector3(0, 7.4, 0)), Vector3(FRONT * 2.0 + 4.0, 1.6, 6.4), iron)
 	for face in [-1.0, 1.0]:
 		var sign_label := Label3D.new()
 		sign_label.text = "CAMDEN"
@@ -493,9 +520,9 @@ func _build_bridge() -> void:
 		sign_label.modulate = Color("ffd23f")
 		sign_label.outline_modulate = StyleKit.color("ink")
 		sign_label.shaded = false
-		sign_label.position = Vector3(0, 7.4, face * 3.25)
+		sign_label.position = at.origin + Vector3(0, 7.4, face * 3.25)
 		sign_label.rotation.y = 0.0 if face > 0 else PI
-		bridge.add_child(sign_label)
+		add_child(sign_label)
 
 
 func _build_street_props() -> void:
@@ -503,15 +530,17 @@ func _build_street_props() -> void:
 	var s := 6.0
 	var i := 0
 	while s < total:
-		var side := ROAD_HALF + 1.0
 		for edge in [1.0, -1.0]:
 			if i % 2 == 0:
-				_street_lamp(loop_offset(s, side * edge), i % 4 == 0)
+				var p := loop_offset(s, (ROAD_HALF + 1.0) * edge)
+				_props.box(Transform3D(Basis(), p + Vector3.UP * 2.5), Vector3(0.22, 5.0, 0.22), StyleKit.color("pole"))
+				var lamp: Node3D = LampScript.new()
+				lamp.position = p
+				add_child(lamp)
 			elif rng.randf() < 0.55:
 				_tree(loop_offset(s, (ROAD_HALF + 2.6) * edge))
 		s += 9.0
 		i += 1
-	# Road name signs, nods to the streets round the real block.
 	var names := ["CAMDEN HIGH ST  NW1", "PARKWAY  NW1", "CHALK FARM RD  NW1", "JAMESTOWN RD  NW1"]
 	var lx := 2.0 * (A - R)
 	var arc := PI * 0.5 * R
@@ -519,9 +548,7 @@ func _build_street_props() -> void:
 	var starts := [lx * 0.5, lx + arc + lz * 0.5 + 12.0, lx * 1.5 + arc * 2 + lz, lx * 2 + arc * 3 + lz * 1.5 + 10.0]
 	for k in names.size():
 		var p := loop_offset(starts[k], FRONT - 1.0)
-		var post := StyleKit.box(Vector3(0.15, 2.8, 0.15), Color("2d2a3e"))
-		post.position = p + Vector3.UP * 1.4
-		add_child(post)
+		_props.box(Transform3D(Basis(), p + Vector3.UP * 1.4), Vector3(0.15, 2.8, 0.15), StyleKit.color("pole"))
 		var plate := Label3D.new()
 		plate.text = names[k]
 		plate.font_size = 48
@@ -534,34 +561,33 @@ func _build_street_props() -> void:
 		add_child(plate)
 
 
-func _street_lamp(pos: Vector3, with_light: bool) -> void:
-	var pole := StyleKit.box(Vector3(0.22, 5.0, 0.22), Color("2d2a3e"))
-	pole.position = pos + Vector3.UP * 2.5
-	add_child(pole)
-	var head := StyleKit.box(Vector3(0.6, 0.35, 0.6), Color("ffe6a8"))
-	StyleKit.set_glow(head, Color("ffd27a"), 2.5)
-	head.position = pos + Vector3.UP * 5.1
-	add_child(head)
-	if with_light:
-		var omni := OmniLight3D.new()
-		omni.light_color = Color("ffc875")
-		omni.light_energy = 1.6
-		omni.omni_range = 11.0
-		omni.position = pos + Vector3.UP * 4.6
-		add_child(omni)
-
-
 func _tree(pos: Vector3) -> void:
-	var trunk := StyleKit.box(Vector3(0.45, 2.4, 0.45), StyleKit.color("trunk"))
-	trunk.position = pos + Vector3.UP * 1.2
-	add_child(trunk)
 	var leaf := StyleKit.color("tree")
-	var low := StyleKit.box(Vector3(2.6, 1.6, 2.6), leaf)
-	low.position = pos + Vector3.UP * 3.0
-	add_child(low)
-	var top := StyleKit.box(Vector3(1.7, 1.2, 1.7), leaf.lightened(0.15))
-	top.position = pos + Vector3.UP * 4.3
-	add_child(top)
+	_props.box(Transform3D(Basis(), pos + Vector3.UP * 1.2), Vector3(0.45, 2.4, 0.45), StyleKit.color("trunk"))
+	_props.box(Transform3D(Basis(), pos + Vector3.UP * 3.0), Vector3(2.6, 1.6, 2.6), leaf)
+	_props.box(Transform3D(Basis(), pos + Vector3.UP * 4.3), Vector3(1.7, 1.2, 1.7), leaf.lightened(0.15))
+
+
+## Junction boxes and hydrants on the pavements.
+func _build_devices() -> void:
+	var total := loop_length()
+	var lx := 2.0 * (A - R)
+	var arc := PI * 0.5 * R
+	var lz := 2.0 * (B - R)
+	for s in [lx * 0.75, lx * 1.5 + arc * 2 + lz + 8.0]:
+		var box: Node3D = JunctionScript.new()
+		box.world = self
+		box.position = loop_offset(s, FRONT - 0.6)
+		var t: Vector3 = loop_sample(s)[1]
+		box.rotation.y = atan2(t.z, -t.x)
+		add_child(box)
+	for k in 5:
+		var hs := 20.0 + total * k / 5.0
+		var edge := 1.0 if k % 2 == 0 else -1.0
+		var hydrant: Node3D = HydrantScript.new()
+		hydrant.position = loop_offset(hs, (ROAD_HALF + 0.9) * edge)
+		hydrant.road_dir = (loop_offset(hs, 0.0) - hydrant.position).normalized()
+		add_child(hydrant)
 
 
 func _build_player_and_camera() -> void:
@@ -572,42 +598,6 @@ func _build_player_and_camera() -> void:
 	camera_rig.name = "CameraRig"
 	add_child(player)
 	add_child(camera_rig)
-	player.camera_rig_path = player.get_path_to(camera_rig)
-	camera_rig.target_path = camera_rig.get_path_to(player)
-	# Both scripts read their paths in _ready, which ran on add_child;
-	# hook them up directly now that both exist.
 	player.set("_rig", camera_rig)
 	camera_rig.set("_target", player)
 	camera_rig.snap_to(deg_to_rad(45.0))
-
-
-# --------------------------------------------------------------------------
-# Batching of thin flat pieces (kerbs, stripes, windows)
-# --------------------------------------------------------------------------
-
-func _batch_flat(key: String, t: Transform3D, tint: Color) -> void:
-	if not _flat_mm.has(key):
-		_flat_mm[key] = []
-	_flat_mm[key].append([t, tint])
-
-
-func _flush_batches() -> void:
-	for key: String in _flat_mm:
-		var items: Array = _flat_mm[key]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		var cube := BoxMesh.new()
-		cube.size = Vector3.ONE
-		mm.mesh = cube
-		mm.instance_count = items.size()
-		for idx in items.size():
-			mm.set_instance_transform(idx, items[idx][0])
-			mm.set_instance_color(idx, items[idx][1])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.name = "Batch_%s" % key
-		mmi.multimesh = mm
-		mmi.material_override = StyleKit.glow()
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
-	_flat_mm.clear()

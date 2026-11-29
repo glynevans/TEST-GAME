@@ -1,16 +1,15 @@
 class_name Hackable
 extends Node3D
-## Reusable "this can be hacked" component. Add it as a child of anything
-## (traffic light, car, CCTV...) and give it a handler object that has:
-##   func hack_label() -> String      text shown in the prompt
-##   func can_hack() -> bool          optional, defaults to true
-##   func on_hacked() -> String       does the effect, returns a log line
-## The HackController on the player finds these through the "hackable" group.
+## "This can be hacked" component. Add as a child of any device and give it
+## a handler with:
+##   func hack_actions() -> Array   [{id, label, heat, chaos}, ...] (1 or 2)
+##   func on_hack(id: String) -> String   performs it, returns a log line
+##   func can_hack() -> bool          optional
+## Heat and chaos from the chosen action go to the Session automatically.
 
-signal hacked(message: String)
+signal hacked(action_id: String, message: String)
 
 @export var display_name := "Device"
-## Seconds before the same device can be hacked again.
 @export var cooldown := 1.0
 
 var handler: Object
@@ -21,10 +20,14 @@ func _enter_tree() -> void:
 	add_to_group("hackable")
 
 
-func label() -> String:
-	if handler and handler.has_method("hack_label"):
-		return handler.hack_label()
-	return "Hack %s" % display_name
+static func action(id: String, label: String, heat := 0.0, chaos := 0) -> Dictionary:
+	return {"id": id, "label": label, "heat": heat, "chaos": chaos}
+
+
+func actions() -> Array:
+	if handler and handler.has_method("hack_actions"):
+		return handler.hack_actions()
+	return [action("hack", "Hack %s" % display_name)]
 
 
 func is_available() -> bool:
@@ -35,12 +38,20 @@ func is_available() -> bool:
 	return true
 
 
-func hack() -> String:
-	if not is_available():
+## Run action number `index` (0 = primary, 1 = secondary). Returns the log
+## line, or "" if nothing happened.
+func hack(index := 0) -> String:
+	var list := actions()
+	if not is_available() or index < 0 or index >= list.size():
 		return ""
+	var chosen: Dictionary = list[index]
 	_ready_at = Time.get_ticks_msec() / 1000.0 + cooldown
-	var message := "%s hacked" % display_name
-	if handler and handler.has_method("on_hacked"):
-		message = handler.on_hacked()
-	hacked.emit(message)
-	return message
+	var text := "%s hacked" % display_name
+	if handler and handler.has_method("on_hack"):
+		text = handler.on_hack(chosen.id)
+	var session := Session.of(self)
+	if session:
+		session.add_heat(chosen.heat)
+		session.add_chaos(chosen.chaos)
+	hacked.emit(chosen.id, text)
+	return text

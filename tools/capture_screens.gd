@@ -1,9 +1,10 @@
 extends SceneTree
-## Renders screenshots of the prototype from several camera angles.
-## Needs a real window (not --headless):
+## Renders screenshots of the prototype. Needs a real window (not --headless):
 ##   godot --path . --script res://tools/capture_screens.gd -- <out_dir>
 
 var out_dir := "res://logs/screens"
+var world: Node3D
+var rig: IsoCameraRig
 
 
 func _init() -> void:
@@ -15,55 +16,57 @@ func _init() -> void:
 
 func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(out_dir)
-	var world: Node3D = load("res://scenes/main.tscn").instantiate()
+	for f in DirAccess.get_files_at(out_dir):
+		DirAccess.remove_absolute(out_dir.path_join(f))
+	world = load("res://scenes/main.tscn").instantiate()
 	root.add_child(world)
 	await _frames(90)
-	var rig: IsoCameraRig = world.camera_rig
+	rig = world.camera_rig
 	var player: Node3D = world.player
 
-	var shots := [
-		["01_view_045", 45.0, -42.0, 34.0],
-		["02_view_135", 135.0, -42.0, 34.0],
-		["03_view_225", 225.0, -42.0, 34.0],
-		["04_view_315", 315.0, -42.0, 34.0],
-		["05_low_tilt", 80.0, -26.0, 30.0],
-		["06_overview", 45.0, -65.0, 95.0],
-	]
-	for shot in shots:
-		rig.target_zoom = shot[3]
-		rig.camera.size = shot[3]
-		rig.snap_to(deg_to_rad(shot[1]), deg_to_rad(shot[2]))
-		await _frames(20)
+	for shot in [["01_view_045", 45.0, -42.0, 34.0], ["02_view_225", 225.0, -42.0, 34.0],
+			["03_overview", 45.0, -65.0, 95.0]]:
+		await _view(shot[1], shot[2], shot[3])
 		_save(shot[0])
 
-	# Hack the first crossing light and show the beam + red light.
-	var light: Node3D = world.lights[0]
-	player.global_position = light.global_position + Vector3.UP.cross(light.stop_dir).normalized() * 3.0
+	# Cash machine jackpot.
+	var atm: Node3D
+	for n in world.find_children("*", "Node3D", true, false):
+		if n.get_script() and n.get_script().resource_path.ends_with("cash_machine.gd"):
+			atm = n
+			break
+	player.global_position = atm.global_position + atm.global_basis * Vector3(2, 0, -4) + Vector3.UP * 0.3
 	player.reset_physics_interpolation()
-	rig.target_zoom = 24.0
-	rig.camera.size = 24.0
-	rig.snap_to(deg_to_rad(20.0), deg_to_rad(-40.0))
-	await _frames(10)
-	var hc: HackController = player.hack
-	var tries := 0
-	while hc.current != light.hackable and tries < 10:
-		hc._cycle_offset += 1
-		await _frames(1)
-		tries += 1
-	await _frames(2)
-	_save("07_hack_target")
-	hc.try_hack()
-	await _frames(6)
-	_save("08_hack_beam")
-	await _frames(240)
-	_save("09_traffic_waiting")
+	var face: Vector3 = atm.global_basis * Vector3(0, 0, -1)
+	await _view(rad_to_deg(atan2(-face.x, -face.z)) + 180.0 + 30.0, -40.0, 22.0)
+	atm.on_hack("jackpot")
+	await _frames(12)
+	_save("04_jackpot")
+
+	# Touch layout as a phone would show it.
+	world.touch.visible = true
+	await _frames(4)
+	_save("05_touch_controls")
+	world.touch.visible = false
+
+	# Runaway car + blackout.
+	world.blackout(20.0)
+	await _view(45.0, -55.0, 60.0)
+	await _frames(40)
+	_save("06_blackout")
 	quit(0)
 
 
+func _view(yaw_deg: float, pitch_deg: float, zoom: float) -> void:
+	rig.target_zoom = zoom
+	rig.camera.size = zoom
+	rig.snap_to(deg_to_rad(yaw_deg), deg_to_rad(pitch_deg))
+	await _frames(20)
+
+
 func _save(name: String) -> void:
-	var img := root.get_texture().get_image()
 	var path := "%s/%s.png" % [out_dir, name]
-	img.save_png(path)
+	root.get_texture().get_image().save_png(path)
 	print("saved ", path)
 
 
