@@ -32,6 +32,10 @@ var _pitch_node: Node3D
 var camera: Camera3D
 var _dragging := false
 var _trauma := 0.0
+## Extra follow offset (world xz): shooters push the view toward where you
+## aim, cars push it ahead of where you're going. Smoothed here.
+var look_offset := Vector3.ZERO
+var _look := Vector3.ZERO
 
 
 ## Kick the camera (explosions, crashes). 0..1, decays quickly.
@@ -76,12 +80,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		target_zoom = zoom
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_RIGHT:
+		# Middle-drag orbits; the wheel zooms only with Shift held (plain
+		# wheel switches weapons); right button is aiming.
+		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_dragging = mb.pressed
+		elif not mb.shift_pressed:
+			pass
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			zoom_by(0.9)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			zoom_by(1.1)
+	elif event.is_action_pressed("zoom_in"):
+		zoom_by(0.85)
+	elif event.is_action_pressed("zoom_out"):
+		zoom_by(1.18)
 	elif event is InputEventMouseMotion and _dragging:
 		orbit((event as InputEventMouseMotion).screen_relative)
 
@@ -120,7 +132,8 @@ func _process(delta: float) -> void:
 	var t_follow := 1.0 - exp(-follow_rate * delta)
 	var t_turn := 1.0 - exp(-turn_rate * delta)
 	if _target:
-		var goal := _target.get_global_transform_interpolated().origin
+		_look = _look.lerp(look_offset, 1.0 - exp(-4.0 * delta))
+		var goal := _target.get_global_transform_interpolated().origin + _look
 		global_position = global_position.lerp(goal, t_follow)
 	yaw = lerpf(yaw, target_yaw, t_turn)
 	pitch = lerpf(pitch, target_pitch, t_turn)

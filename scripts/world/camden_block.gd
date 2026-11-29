@@ -55,6 +55,7 @@ var camera_rig: IsoCameraRig
 var hud: CanvasLayer
 var touch: CanvasLayer
 var scanner: Scanner
+var pools: LightPools
 var inside: InsideController
 var _alarms := {}     # building index -> [Label3D, seconds left]
 var lights: Array[Node3D] = []
@@ -186,38 +187,75 @@ func _loop_key_distances() -> Array[float]:
 # Look and blackout
 # --------------------------------------------------------------------------
 
+const NIGHT_AMBIENT := 0.62
+const MOON_ENERGY := 0.6
+
+
+## Night in Camden: cold moonlight, warm sodium lamps and neon doing the
+## real work (as fake light pools), low mist, filmic tone and a film grade.
 func _build_environment() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_COLOR
-	_env.background_color = Color("2a1d3d")
+	_env.background_color = Color("070913")
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	_env.ambient_light_color = Color("8f7fd6")
-	_env.ambient_light_energy = 1.05
-	_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	_env.ambient_light_color = Color("3a4270")
+	_env.ambient_light_energy = NIGHT_AMBIENT
+	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	_env.tonemap_exposure = 1.15
 	_env.glow_enabled = not low_spec
-	_env.glow_intensity = 0.7
-	_env.glow_bloom = 0.05
-	_env.glow_hdr_threshold = 1.0
+	_env.glow_intensity = 1.0
+	_env.glow_strength = 1.1
+	_env.glow_bloom = 0.12
+	_env.glow_hdr_threshold = 0.85
+	_env.fog_enabled = true
+	_env.fog_light_color = Color("1c2340")
+	_env.fog_density = 0.003
+	_env.fog_height = 1.5
+	_env.fog_height_density = 0.18
+	_env.adjustment_enabled = true
+	_env.adjustment_contrast = 1.08
+	_env.adjustment_saturation = 1.1
 	var world_env := WorldEnvironment.new()
 	world_env.environment = _env
 	add_child(world_env)
 
 	_sun = DirectionalLight3D.new()
-	_sun.name = "Sun"
-	_sun.light_color = Color("ffcf9e")
-	_sun.light_energy = 1.7
-	_sun.rotation_degrees = Vector3(-52, 38, 0)
+	_sun.name = "Moon"
+	_sun.light_color = Color("8ea2ff")
+	_sun.light_energy = MOON_ENERGY
+	_sun.rotation_degrees = Vector3(-40, -60, 0)
 	# Shadows are the most expensive thing on a phone GPU: desktop only.
 	_sun.shadow_enabled = not low_spec
 	_sun.directional_shadow_max_distance = 110.0
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	_sun.shadow_blur = 1.5
 	add_child(_sun)
+	pools = LightPools.new()
+	pools.name = "LightPools"
+	add_child(pools)
+	_add_film_grade()
 	if low_spec:
 		get_viewport().scaling_3d_scale = 0.8
 		# Lay the UI out for a smaller screen so text and touch buttons
 		# come out big enough for thumbs on a phone.
 		get_window().content_scale_size = Vector2i(960, 540)
+
+
+func _add_film_grade() -> void:
+	var layer := CanvasLayer.new()
+	layer.name = "FilmGrade"
+	layer.layer = 3          # above the 3D view, below the HUD
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/film_grade.gdshader")
+	if low_spec:
+		mat.set_shader_parameter("fringe", 0.0)
+		mat.set_shader_parameter("grain", 0.03)
+	rect.material = mat
+	layer.add_child(rect)
+	add_child(layer)
 
 
 func blackout_active() -> bool:
@@ -240,8 +278,9 @@ func _set_power(on: bool) -> void:
 	for lamp in get_tree().get_nodes_in_group("street_lamps"):
 		lamp.set_power(on)
 	var tw := create_tween().set_parallel()
-	tw.tween_property(_env, "ambient_light_energy", 1.05 if on else 0.45, 0.6)
-	tw.tween_property(_sun, "light_energy", 1.7 if on else 0.7, 0.6)
+	tw.tween_property(_env, "ambient_light_energy", NIGHT_AMBIENT if on else 0.3, 0.6)
+	tw.tween_property(_sun, "light_energy", MOON_ENERGY if on else 0.35, 0.6)
+	pools.visible = on
 
 
 # --------------------------------------------------------------------------
@@ -795,6 +834,10 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 
 	var glass_size := Vector3(w - 1.6, 2.1, 0.12)
 	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
+	# Warm light (or neon colour) spilling out of open shops onto the pavement.
+	if pools and rng.randf() < 0.85:
+		var spill: Color = [Color("ffb25c"), Color("ff4fa3"), Color("4cd6ff"), Color("ffd23f")][rng.randi() % 4]
+		pools.add(lot * Vector3(0, 0, fz - 2.2), spill, 3.6, 0.45)
 	# Some shops are closed. The Entrance node draws the shutter and the
 	# shopfront glass (so the glass can be shot out).
 	b.shuttered = rng.randf() < 0.2 and b.use != "bank"
@@ -880,6 +923,8 @@ func _build_street_props() -> void:
 				_props.box(Transform3D(Basis(), p + Vector3.UP * 2.5), Vector3(0.22, 5.0, 0.22), StyleKit.color("pole"))
 				var lamp: Node3D = LampScript.new()
 				lamp.position = p
+				lamp.pool = pools.add(p, Color("ffae55"), 6.5, 0.6)
+				lamp.pools = pools
 				add_child(lamp)
 			else:
 				var roll := rng.randf()

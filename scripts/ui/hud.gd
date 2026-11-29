@@ -30,6 +30,18 @@ var _pop_left := 0.0
 var _star_flash := 0.0
 var _last_heat := 0.0
 var _road_points: PackedVector2Array
+var _hit_flash := 0.0
+
+## Simple drawn silhouettes for the weapon panel and wheel (unit box -1..1).
+const ICONS := {
+	"baton": [Vector2(-0.9, 0.12), Vector2(0.9, 0.12), Vector2(0.9, -0.12), Vector2(-0.9, -0.12)],
+	"taser": [Vector2(-0.8, -0.3), Vector2(0.5, -0.3), Vector2(0.5, 0.0), Vector2(-0.2, 0.0), Vector2(-0.4, 0.6), Vector2(-0.8, 0.6)],
+	"paint": [Vector2(-0.8, -0.35), Vector2(0.8, -0.35), Vector2(0.8, 0.05), Vector2(-0.3, 0.05), Vector2(-0.5, 0.65), Vector2(-0.8, 0.65)],
+	"emp": [Vector2(0, -0.7), Vector2(0.6, -0.35), Vector2(0.6, 0.35), Vector2(0, 0.7), Vector2(-0.6, 0.35), Vector2(-0.6, -0.35)],
+	"pistol": [Vector2(-0.6, -0.35), Vector2(0.7, -0.35), Vector2(0.7, 0.0), Vector2(-0.1, 0.0), Vector2(-0.3, 0.6), Vector2(-0.6, 0.6)],
+	"smg": [Vector2(-0.9, -0.3), Vector2(0.9, -0.3), Vector2(0.9, 0.05), Vector2(0.1, 0.05), Vector2(0.1, 0.65), Vector2(-0.15, 0.65), Vector2(-0.2, 0.05), Vector2(-0.9, 0.2)],
+	"shotgun": [Vector2(-1.0, -0.25), Vector2(1.0, -0.25), Vector2(1.0, -0.02), Vector2(-0.4, -0.02), Vector2(-0.7, 0.45), Vector2(-1.0, 0.45)],
+}
 
 
 func _ready() -> void:
@@ -89,7 +101,9 @@ func _ready() -> void:
 	else:
 		_tips = ["WASD move, Shift sprint. F / G hack, Tab next target.",
 			"X opens the scanner (U upgrades it). Q / E or right-drag turns the view.",
-			"Left-click shoots where the mouse points. 1-7 or Z switches weapon.",
+			"Left-click shoots where the mouse points. 1-7 picks a weapon.",
+			"Right-click aims, R reloads. Space crouches, or takes cover by a car or wall.",
+			"Mouse wheel switches weapon; hold Z for the weapon wheel. Shift+wheel zooms.",
 			"C: steal a car, go into a building, get out."]
 
 
@@ -130,7 +144,10 @@ func bind(world: Node) -> void:
 		world.player.hack.hack_performed.connect(push_message)
 	if world.player and world.player.weapons:
 		world.player.weapons.changed.connect(set_weapon)
+		world.player.weapons.hit_confirmed.connect(func(): _hit_flash = 0.15)
 		set_weapon(world.player.weapons.label())
+	if not _touch:
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN   # we draw our own crosshair
 	# Pre-sample the road loop for the radar.
 	var n := 96
 	for i in n:
@@ -148,9 +165,10 @@ func push_message(text: String) -> void:
 		_subtitles.pop_front()
 
 
-## Called by the weapon system (3d): name and ammo, or "" to hide.
-func set_weapon(text: String) -> void:
-	_weapon.text = text
+## The weapon panel is drawn (see _draw_weapon_panel); the old text line
+## is kept empty.
+func set_weapon(_text: String) -> void:
+	_weapon.text = ""
 
 
 func _process(delta: float) -> void:
@@ -186,6 +204,7 @@ func _process(delta: float) -> void:
 		lines.append(s[0])
 	_subtitle.text = "\n".join(lines)
 
+	_hit_flash = maxf(0.0, _hit_flash - delta)
 	_update_help(delta)
 	_draw.queue_redraw()
 
@@ -220,6 +239,117 @@ func _on_draw() -> void:
 		return
 	_draw_stars()
 	_draw_radar()
+	_draw_weapon_panel()
+	_draw_crosshair()
+	_draw_wheel()
+
+
+func _weapons() -> WeaponController:
+	return _world.player.weapons if _world and _world.player else null
+
+
+func _icon(name: String, centre: Vector2, scale: float, col: Color) -> void:
+	var pts := PackedVector2Array()
+	for p: Vector2 in ICONS.get(name, ICONS.pistol):
+		pts.append(centre + p * scale)
+	_draw.draw_colored_polygon(pts, col)
+	pts.append(pts[0])
+	_draw.draw_polyline(pts, INK, 3.0)
+
+
+## Bottom right (top centre-right on phones): icon, name, mag / reserve,
+## and a reload bar.
+func _draw_weapon_panel() -> void:
+	var w := _weapons()
+	if w == null or _world.player.vehicle:
+		return
+	var size := _draw.get_rect().size
+	var box := Rect2(size.x - 330, size.y - 130, 300, 100) if not _touch else Rect2(size.x * 0.5 - 150, 150, 300, 90)
+	_draw.draw_rect(box, Color(0, 0, 0, 0.6))
+	_draw.draw_rect(box, Color(1, 1, 1, 0.25), false, 2.0)
+	_icon(w.current, box.position + Vector2(55, box.size.y * 0.5), 34.0, STAR_WHITE)
+	var font := ThemeDB.fallback_font
+	var info: Dictionary = w.WEAPONS[w.current]
+	_draw.draw_string(font, box.position + Vector2(105, 36), info.label.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, STAR_WHITE)
+	var ammo_text := "--" if w.mag[w.current] < 0 else "%d  / %d" % [w.mag[w.current], w.reserve[w.current]]
+	var low: bool = w.mag[w.current] >= 0 and w.mag[w.current] <= int(info.mag * 0.25)
+	_draw.draw_string(font, box.position + Vector2(105, 74), ammo_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 30,
+		StyleKit.color("heat") if low else MONEY_GREEN)
+	if w.reloading > 0.0:
+		var bar := Rect2(box.position + Vector2(105, 84), Vector2(180 * w.reload_progress(), 6))
+		_draw.draw_rect(bar, StyleKit.color("hack"))
+		_draw.draw_string(font, box.position + Vector2(200, 74), "RELOADING", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, StyleKit.color("hack"))
+
+
+## Crosshair at the mouse: the gap shows the current spread; it flashes red
+## on a hit. On phones it sits over the auto-aim / stick target.
+func _draw_crosshair() -> void:
+	var w := _weapons()
+	if w == null or _world.player.vehicle or w.wheel_open:
+		return
+	var cam := get_viewport().get_camera_3d()
+	var at: Vector2
+	if _touch:
+		if not w.is_armed() or cam == null:
+			return
+		at = cam.unproject_position(w.aim_point)
+	else:
+		at = get_viewport().get_mouse_position()
+	var dist := 10.0
+	if cam:
+		var player_px := cam.unproject_position(_world.player.global_position + Vector3.UP)
+		dist = maxf(player_px.distance_to(at), 40.0)
+	var gap := 6.0 + tan(deg_to_rad(w.spread_now())) * dist
+	var col := StyleKit.color("heat") if _hit_flash > 0.0 else STAR_WHITE
+	for d: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+		_draw.draw_line(at + d * gap, at + d * (gap + 12.0), INK, 5.0)
+		_draw.draw_line(at + d * gap, at + d * (gap + 12.0), col, 2.5)
+	_draw.draw_circle(at, 2.5, col)
+	if _hit_flash > 0.0:
+		for d: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+			_draw.draw_line(at + d * 6.0, at + d * 13.0, col, 3.0)
+
+
+## Radial weapon wheel (hold Z / hold WPN). Point at a slice to pick.
+func _draw_wheel() -> void:
+	var w := _weapons()
+	if w == null or not w.wheel_open:
+		return
+	var size := _draw.get_rect().size
+	var centre := size * 0.5
+	var r_out := 230.0 if not _touch else 170.0
+	var r_in := 80.0
+	var n := w.owned.size()
+	# Pick the slice under the pointer (desktop) or the move stick (touch).
+	var pointer := get_viewport().get_mouse_position() - centre
+	if _touch:
+		var v := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+		pointer = v * 100.0
+	if pointer.length() > 30.0:
+		var ang := fposmod(pointer.angle() + PI * 0.5 + PI / n, TAU)
+		w.hover_wheel(w.owned[int(ang / TAU * n) % n])
+	_draw.draw_circle(centre, r_out + 8.0, Color(0, 0, 0, 0.55))
+	var font := ThemeDB.fallback_font
+	for i in n:
+		var name: String = w.owned[i]
+		var a0 := -PI * 0.5 + (i - 0.5) * TAU / n
+		var a1 := a0 + TAU / n
+		var pts := PackedVector2Array()
+		for k in 9:
+			var a := lerpf(a0, a1, k / 8.0)
+			pts.append(centre + Vector2(cos(a), sin(a)) * r_out)
+		for k in 9:
+			var a := lerpf(a1, a0, k / 8.0)
+			pts.append(centre + Vector2(cos(a), sin(a)) * r_in)
+		var picked := name == w.wheel_choice
+		_draw.draw_colored_polygon(pts, Color(StyleKit.color("hack"), 0.55) if picked else Color(0.1, 0.1, 0.14, 0.85))
+		var mid := (a0 + a1) * 0.5
+		var c := centre + Vector2(cos(mid), sin(mid)) * (r_in + r_out) * 0.5
+		_icon(name, c + Vector2(0, -8), 22.0, STAR_WHITE)
+		var count := "" if w.mag[name] < 0 else str(w.mag[name] + w.reserve[name])
+		_draw.draw_string(font, c + Vector2(-20, 32), count, HORIZONTAL_ALIGNMENT_CENTER, 40, 16, MONEY_GREEN)
+	var label: String = w.WEAPONS[w.wheel_choice].label.to_upper()
+	_draw.draw_string(font, centre + Vector2(-70, 8), label, HORIZONTAL_ALIGNMENT_CENTER, 140, 20, STAR_WHITE)
 
 
 func _star_points(centre: Vector2, r_out: float) -> PackedVector2Array:

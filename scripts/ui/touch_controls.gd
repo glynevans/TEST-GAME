@@ -18,6 +18,9 @@ var _stick_pos := Vector2.ZERO
 var _pressed := {}            # button id -> touch index
 var _cam_touches := {}        # touch index -> position
 var _pinch_dist := 0.0
+var _fire_origin := Vector2.ZERO
+var _fire_dragged := false
+var _wpn_down := -1
 
 
 func _ready() -> void:
@@ -51,6 +54,7 @@ func _buttons() -> Dictionary:
 		"scan": [Vector2(s.x - 360, 80), 42.0],
 		"fire": [Vector2(s.x - 480, s.y - 170), 64.0],
 		"weapon": [Vector2(s.x - 480, s.y - 330), 38.0],
+		"crouch": [Vector2(s.x - 600, s.y - 80), 44.0],
 	}
 	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
 		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
@@ -98,7 +102,10 @@ func _touch_down(index: int, pos: Vector2) -> void:
 	if id != "":
 		_pressed[id] = index
 		if id == "fire":
-			_world.player.weapons.set_trigger(true)
+			_fire_origin = pos
+			_fire_dragged = false
+		elif id == "weapon":
+			_wpn_down = Time.get_ticks_msec()
 		else:
 			_fire(id)
 	elif pos.x < _size().x * 0.45 and _stick_index == -1:
@@ -119,13 +126,29 @@ func _touch_up(index: int) -> void:
 		if _pressed[id] == index:
 			_pressed.erase(id)
 			if id == "fire" and _world:
-				_world.player.weapons.set_trigger(false)
+				var w: WeaponController = _world.player.weapons
+				if not _fire_dragged:
+					w.fire()     # a tap: auto-aim shot
+				w.set_aim_stick(Vector2.ZERO)
+			if id == "weapon" and _world:
+				var wc: WeaponController = _world.player.weapons
+				if wc.wheel_open:
+					wc.close_wheel(true)
+				else:
+					wc.next_weapon()
 	_cam_touches.erase(index)
 	_pinch_dist = _pinch_distance()
 	_pad.queue_redraw()
 
 
 func _touch_move(index: int, pos: Vector2, rel: Vector2) -> void:
+	if _pressed.get("fire", -1) == index and _world:
+		# Drag the FIRE button to aim; far enough out, it shoots.
+		var v := (pos - _fire_origin) / 90.0
+		if v.length() > 0.25:
+			_fire_dragged = true
+		_world.player.weapons.set_aim_stick(v.limit_length(1.0) if _fire_dragged else Vector2.ZERO)
+		return
 	if index == _stick_index:
 		_stick_pos = pos
 		var v := (pos - _stick_origin) / STICK_RADIUS
@@ -197,11 +220,18 @@ func _fire(id: String) -> void:
 			_world.inside.change_floor(-1)
 		"use":
 			_world.inside.try_use()
-		"weapon":
-			_world.player.weapons.next_weapon()
+		"crouch":
+			_world.player.crouch_or_cover()
 
 
 func _process(_delta: float) -> void:
+	# Hold WPN for the weapon wheel.
+	if _wpn_down >= 0 and _pressed.has("weapon") and Time.get_ticks_msec() - _wpn_down > 300 and _world:
+		var wc: WeaponController = _world.player.weapons
+		if not wc.wheel_open:
+			wc.open_wheel()
+	if not _pressed.has("weapon"):
+		_wpn_down = -1
 	if visible:
 		_pad.queue_redraw()
 
@@ -258,6 +288,8 @@ func _on_draw() -> void:
 				text = "FIRE"
 			"weapon":
 				text = "WPN"
+			"crouch":
+				text = "COVER" if _world and _world.player.in_cover else "CROUCH"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)

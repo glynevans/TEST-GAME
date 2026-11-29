@@ -13,7 +13,7 @@ render_mode specular_disabled, cull_back;
 #include "res://shaders/scan.gdshaderinc"
 
 uniform sampler2D atlas : source_color, filter_nearest, repeat_disable;
-uniform float shadow_tint = 0.45;
+uniform float shadow_tint = 0.32;
 uniform float glow_energy = 3.0;
 
 varying vec3 world_pos;

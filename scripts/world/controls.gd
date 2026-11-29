@@ -9,18 +9,24 @@ const KEYS := {
 	"move_left": [KEY_A, KEY_LEFT],
 	"move_right": [KEY_D, KEY_RIGHT],
 	"sprint": [KEY_SHIFT],
-	"hack": [KEY_F, KEY_SPACE],
+	"hack": [KEY_F],
 	"hack_alt": [KEY_G],
 	"hack_next": [KEY_TAB],
 	"cam_rotate_left": [KEY_Q],
 	"cam_rotate_right": [KEY_E],
-	"cam_reset": [KEY_R],
+	"cam_reset": [KEY_HOME],
+	"zoom_in": [KEY_EQUAL, KEY_KP_ADD],
+	"zoom_out": [KEY_MINUS, KEY_KP_SUBTRACT],
 	"scan": [KEY_X],
 	"scan_upgrade": [KEY_U],
 	"floor_up": [KEY_PAGEUP, KEY_BRACKETRIGHT],
 	"floor_down": [KEY_PAGEDOWN, KEY_BRACKETLEFT],
 	"use": [KEY_C],
-	"weapon_next": [KEY_Z],
+	"weapon_next": [KEY_Z],       # tap: next weapon, hold: weapon wheel
+	"reload": [KEY_R],
+	"crouch": [KEY_SPACE],        # crouch; next to a car or wall: take cover
+	"handbrake": [KEY_SPACE],     # same key, in a car
+	"boost": [KEY_SHIFT],         # same key as sprint, in a car
 }
 
 

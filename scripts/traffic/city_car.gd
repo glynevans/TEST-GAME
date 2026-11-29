@@ -105,7 +105,14 @@ func _build_body() -> void:
 		for z in [-1.0, 1.0]:
 			b.box(Transform3D(Basis(), Vector3(x * size.x * 0.5, 0.38, z * size.z * 0.33)),
 				Vector3(0.4, 0.75, 0.75), StyleKit.color("ink"))
+	# Headlamps (front = -Z) and tail lights.
+	for x in [-1.0, 1.0]:
+		b.box(Transform3D(Basis(), Vector3(x * (size.x * 0.5 - 0.35), 0.75, -size.z * 0.5 - 0.02)),
+			Vector3(0.4, 0.22, 0.06), Color("fff4d6"), 1.0)
+		b.box(Transform3D(Basis(), Vector3(x * (size.x * 0.5 - 0.35), 0.8, size.z * 0.5 + 0.02)),
+			Vector3(0.35, 0.18, 0.06), Color("ff2a3a"), 0.8)
 	b.flush_to(self, "Body")
+	_add_beam(size)
 
 	for x in [-1.0, 1.0]:
 		for z in [-1.0, 1.0]:
@@ -113,6 +120,37 @@ func _build_body() -> void:
 			lamp.position = Vector3(x * (size.x * 0.5 - 0.3), size.y * 0.6 + 0.35, z * (size.z * 0.5 + 0.02))
 			add_child(lamp)
 			_hazards.append(lamp)
+
+
+static var _beam_mat: ShaderMaterial
+
+
+## Headlight beam: a soft additive cone painted on the road ahead.
+func _add_beam(size: Vector3) -> void:
+	if _beam_mat == null:
+		var sh := Shader.new()
+		sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+void fragment() {
+	float along = 1.0 - UV.y;              // 0 at the car, 1 at the far end
+	float width = mix(0.18, 0.5, along);
+	float across = abs(UV.x - 0.5);
+	float f = (1.0 - smoothstep(width * 0.6, width, across)) * (1.0 - along) * smoothstep(0.0, 0.12, along);
+	ALBEDO = vec3(1.0, 0.92, 0.7) * f * 0.55;
+}
+"""
+		_beam_mat = ShaderMaterial.new()
+		_beam_mat.shader = sh
+	var quad := PlaneMesh.new()
+	quad.size = Vector2(size.x * 2.6, 10.0)
+	var beam := MeshInstance3D.new()
+	beam.name = "Beam"
+	beam.mesh = quad
+	beam.material_override = _beam_mat
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam.position = Vector3(0, 0.08, -size.z * 0.5 - 5.0)
+	add_child(beam)
 
 
 ## Put the car on the nearest lane to `pos`. Returns false if no lane found.
@@ -199,6 +237,9 @@ func on_destroyed(_kind: String, _from: Vector3) -> void:
 		world.damage_facade(at, 6.0)
 	mode = Mode.WRECK
 	speed = 0.0
+	var beam := get_node_or_null("Beam")
+	if beam:
+		beam.visible = false
 	_set_hazards(false)
 	agent.unassign_lane()
 	var body := get_node_or_null("Body") as MeshInstance3D

@@ -36,6 +36,8 @@ func _run() -> void:
 	await _test_car_theft()
 	await _test_weapons()
 	await _test_destruction()
+	await _test_gunplay_and_cover()
+	_test_night()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -387,6 +389,7 @@ func _test_doors_and_inside() -> void:
 	_check(get_nodes_in_group("entrances").size() == world.buildings.size(), "every building has a hackable way in")
 
 	var house := _first(func(b): return b.use == "house")
+	house.occupants = 2
 	var door := _entrance_of(house)
 	house.alarm_armed = true
 	_go_near(door.global_position + door.global_basis * Vector3(0, 0, -1.5))
@@ -658,9 +661,10 @@ func _test_weapons() -> void:
 	_check(reachable, "tagged devices can be hacked from far away")
 
 	# Out of ammo.
-	w.ammo["shotgun"] = 0
-	w._cooldown = 0.0
 	w.select("shotgun")
+	w.mag["shotgun"] = 0
+	w.reserve["shotgun"] = 0
+	w._cooldown = 0.0
 	_check(not w.fire(), "no ammo, no shot")
 
 
@@ -762,6 +766,105 @@ func _test_destruction() -> void:
 	_check(pistol_shots >= 8 and pistol_shots <= 10, "pistol: %d shots per car" % pistol_shots)
 	_check(shotgun_shots >= 3 and shotgun_shots <= 4, "shotgun: %d close-range shots per car" % shotgun_shots)
 	_check(smg_secs >= 2.5 and smg_secs <= 3.5, "SMG: %.1f s of fire per car" % smg_secs)
+
+
+# --- Gunplay, cover, weapon wheel, night ----------------------------------------
+
+func _test_gunplay_and_cover() -> void:
+	var w: WeaponController = player.weapons
+	w.select("pistol")
+	w.mag["pistol"] = 2
+	w.reserve["pistol"] = 30
+	w.reloading = 0.0
+	_go_near(Vector3(0, 0.3, world.B + world.ROAD_HALF + 2.5))
+	await _frames(3)
+	var target := player.global_position + Vector3(10, 1, 0)
+	w._cooldown = 0.0
+	w.fire(target)
+	w._cooldown = 0.0
+	w.fire(target)
+	_check(w.mag["pistol"] == 0 and w.reloading > 0.0, "an empty magazine reloads automatically")
+	_check(not w.fire(target), "can't shoot while reloading")
+	await _seconds(1.3)
+	_check(w.mag["pistol"] == 12 and w.reserve["pistol"] == 18, "reload fills the magazine from the reserve (%d / %d)" % [w.mag["pistol"], w.reserve["pistol"]])
+	w.bloom = 0.0
+	var s0 := w.spread_now()
+	for i in 3:
+		w._cooldown = 0.0
+		w.fire(target)
+	_check(w.spread_now() > s0, "spread blooms while firing")
+	w.bloom = 0.0
+	w.aiming = true
+	_check(w.spread_now() < s0, "aiming tightens the spread")
+	w.aiming = false
+	player.set_crouched(true)
+	_check(w.spread_now() < s0 and player._capsule.height < 1.5, "crouching lowers you and steadies your aim")
+	player.set_crouched(false)
+	w._since_shot = 0.0
+	await _frames(2)
+	_check(player.aim_dir != Vector3.ZERO, "with a gun up the body faces the aim point")
+
+	# Weapon switching.
+	w.select("pistol")
+	w.next_weapon()
+	_check(w.current == "smg", "next weapon cycles (pistol -> SMG)")
+	w.open_wheel()
+	_check(w.wheel_open and Engine.time_scale < 1.0, "the weapon wheel slows time")
+	w.hover_wheel("shotgun")
+	w.close_wheel(true)
+	_check(w.current == "shotgun" and Engine.time_scale == 1.0, "picking from the wheel equips it")
+
+	# Cover behind a car.
+	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode in [0, 1] and c.kind == 0)[0]
+	car.set_physics_process(false)
+	var side: Vector3 = car.global_basis.x
+	_go_near(car.global_position + side * 2.3)
+	player.get("_visual").rotation.y = atan2(side.x, side.z)
+	await _frames(3)
+	_check(player.try_take_cover() and player.in_cover and player.cover_low, "Space next to a car takes low cover")
+	_check(player.crouched, "you crouch behind low cover")
+	var attacker := car.global_position - side * 12.0
+	_check(player.is_protected_from(attacker), "cover protects you from the far side")
+	_check(not player.is_protected_from(player.global_position + side * 12.0), "but not from behind")
+	player.aim_dir = -side
+	player.popped = true
+	_check(not player.is_protected_from(attacker), "popping out to shoot exposes you")
+	player.aim_dir = Vector3.ZERO
+	player.leave_cover()
+	_check(not player.in_cover and not player.crouched, "Space again leaves cover")
+
+	# Wall cover and its edge.
+	var b: BuildingData = _first(func(x): return x.width > 9.0 and x.craters.is_empty())
+	var wall_front := b.lot * Vector3(0, 0, b.front_z() - 1.0)
+	var out: Vector3 = b.lot.basis * Vector3(0, 0, -1)
+	_go_near(wall_front)
+	player.get("_visual").rotation.y = atan2(out.x, out.z)
+	await _frames(3)
+	var took: bool = player.try_take_cover()
+	var dbg: Dictionary = player._ray(player.global_position + Vector3.UP * 0.7, -out, 2.0)
+	_check(took and not player.cover_low, "a building wall is tall cover (took %s low %s hit %s)" % [took, player.cover_low, dbg.get("collider")])
+	var tangent: Vector3 = player.cover_normal.cross(Vector3.UP).normalized()
+	var reached := false
+	for i in 120:
+		var mv: Vector3 = player._cover_move(tangent, 0.016)
+		player.global_position += mv * 0.1
+		player._stick_to_cover()
+		if player.cover_edge != 0:
+			reached = true
+			break
+	_check(reached, "sliding along a wall stops at its edge")
+	player.leave_cover()
+	car.set_physics_process(true)
+
+
+func _test_night() -> void:
+	var env: Environment = world._env
+	_check(env.background_color.v < 0.15 and env.ambient_light_energy < 0.8, "it's night")
+	_check(world.pools.multimesh.visible_instance_count > 30, "lamps and shops cast pools of light (%d)" % world.pools.multimesh.visible_instance_count)
+	_check(world.get_node_or_null("FilmGrade") != null, "a film grade sits over the 3D view")
+	var lamp: Node3D = get_nodes_in_group("street_lamps").filter(func(l): return l.pool >= 0 and world.pools.is_on(l.pool))[0]
+	lamp.on_hack("overload")
+	_check(not world.pools.is_on(lamp.pool), "a dead lamp's pool of light goes out")
 
 
 func _test_draw_budget() -> void:

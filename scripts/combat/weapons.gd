@@ -1,35 +1,58 @@
 class_name WeaponController
 extends Node3D
-## The player's weapons. Desktop: aim with the mouse, left-click to fire,
-## 1-7 or Z to switch. Touch: FIRE auto-aims at the nearest target in front,
-## WPN switches. Shots are instant line checks with a tracer, not physics
-## bullets, so they cost almost nothing in a browser.
+## The player's weapons, top-down shooter style.
+## Desktop: the mouse always aims; LEFT click fires; hold RIGHT to aim
+## steadily (laser sight, tighter spread, camera leans toward the aim).
+## R reloads (automatic when a magazine runs dry). Mouse wheel or Z cycles;
+## hold Z for the weapon wheel (time slows); 1-7 pick directly.
+## Touch: drag the FIRE stick to aim and shoot, tap it to auto-aim; WPN taps
+## to cycle, hold WPN for the wheel.
+## Spread "blooms" while you keep firing and recovers when you stop; it is
+## tighter when crouched or aiming and wider on the move.
 
 signal changed(text: String)
+signal hit_confirmed
+signal wheel_changed(open: bool)
 
 const EmpScript := preload("res://scripts/combat/emp_grenade.gd")
 
-## name -> stats. dmg per pellet; heat per shot (guns are loud).
+## mag: rounds per magazine (-1 = no ammo needed); reserve: spare rounds.
+## spread: base cone (degrees); kick: bloom per shot and recoil strength.
 const WEAPONS := {
-	"baton":   {"label": "Stun baton", "kind": "melee", "dmg": 0.0, "rate": 0.5, "range": 2.4, "ammo": -1, "heat": 0.15},
-	"taser":   {"label": "Taser", "kind": "taser", "dmg": 0.0, "rate": 1.2, "range": 11.0, "ammo": -1, "heat": 0.2},
-	"paint":   {"label": "Paint gun", "kind": "paint", "dmg": 0.0, "rate": 0.6, "range": 30.0, "ammo": 20, "heat": 0.0},
-	"emp":     {"label": "EMP grenade", "kind": "emp", "dmg": 0.0, "rate": 1.0, "range": 18.0, "ammo": 4, "heat": 0.5},
-	"pistol":  {"label": "Pistol", "kind": "bullet", "dmg": 34.0, "rate": 0.3, "range": 40.0, "ammo": 60, "heat": 0.5, "spread": 1.5},
-	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 8.0, "rate": 0.08, "range": 30.0, "ammo": 240, "heat": 0.18, "spread": 5.0},
-	"shotgun": {"label": "Shotgun", "kind": "bullet", "dmg": 11.0, "rate": 0.85, "range": 16.0, "ammo": 32, "heat": 0.8, "spread": 9.0, "pellets": 8},
+	"baton":   {"label": "Stun baton", "kind": "melee", "dmg": 0.0, "rate": 0.5, "range": 2.4, "mag": -1, "reserve": 0, "reload": 0.0, "heat": 0.15, "spread": 0.0, "kick": 0.0},
+	"taser":   {"label": "Taser", "kind": "taser", "dmg": 0.0, "rate": 1.2, "range": 11.0, "mag": -1, "reserve": 0, "reload": 0.0, "heat": 0.2, "spread": 1.0, "kick": 0.2},
+	"paint":   {"label": "Paint gun", "kind": "paint", "dmg": 0.0, "rate": 0.6, "range": 30.0, "mag": 10, "reserve": 20, "reload": 1.4, "heat": 0.0, "spread": 1.0, "kick": 0.2},
+	"emp":     {"label": "EMP grenade", "kind": "emp", "dmg": 0.0, "rate": 1.0, "range": 18.0, "mag": 1, "reserve": 3, "reload": 0.8, "heat": 0.5, "spread": 0.0, "kick": 0.0},
+	"pistol":  {"label": "Pistol", "kind": "bullet", "dmg": 34.0, "rate": 0.3, "range": 40.0, "mag": 12, "reserve": 48, "reload": 1.1, "heat": 0.5, "spread": 1.5, "kick": 0.6},
+	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 8.0, "rate": 0.08, "range": 30.0, "mag": 32, "reserve": 192, "reload": 1.6, "heat": 0.18, "spread": 4.0, "kick": 0.35},
+	"shotgun": {"label": "Shotgun", "kind": "bullet", "dmg": 11.0, "rate": 0.85, "range": 16.0, "mag": 6, "reserve": 24, "reload": 2.2, "heat": 0.8, "spread": 9.0, "kick": 1.2, "pellets": 8},
 }
 const ORDER := ["baton", "taser", "paint", "emp", "pistol", "smg", "shotgun"]
+const WHEEL_HOLD := 0.25      # seconds holding Z before the wheel opens
+const ARMED_TIME := 1.2       # gun stays up this long after a shot
 
 var owned: Array[String] = []
+var mag := {}
+var reserve := {}
+## Total rounds left (mag + reserve) per weapon, -1 = unlimited.
 var ammo := {}
 var current := "pistol"
 var aim_point := Vector3.ZERO
+var aiming := false
+var bloom := 0.0
+var reloading := 0.0          # seconds left; 0 = not reloading
+var wheel_open := false
+var wheel_choice := ""
 var _cooldown := 0.0
 var _trigger := false
+var _since_shot := 99.0
+var _stick := Vector2.ZERO    # touch aim stick (screen space)
+var _z_held := -1.0
 var _tracer: MeshInstance3D
 var _tracer_mesh: ImmediateMesh
-var _tracer_lines: Array = []    # [from, to, time_left]
+var _tracer_lines: Array = []    # [from, to, time_left, colour]
+var _flash: MeshInstance3D
+var _flash_left := 0.0
 var _player: Node3D
 
 
@@ -37,7 +60,9 @@ func _ready() -> void:
 	_player = get_parent()
 	owned.assign(ORDER)
 	for w: String in WEAPONS:
-		ammo[w] = WEAPONS[w].ammo
+		mag[w] = WEAPONS[w].mag
+		reserve[w] = WEAPONS[w].reserve
+	_sync_ammo()
 	_tracer_mesh = ImmediateMesh.new()
 	_tracer = MeshInstance3D.new()
 	_tracer.mesh = _tracer_mesh
@@ -45,63 +70,220 @@ func _ready() -> void:
 	_tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(1.0, 0.9, 0.5)
+	mat.vertex_color_use_as_albedo = true
 	_tracer.material_override = mat
 	add_child(_tracer)
+	_flash = StyleKit.box(Vector3(0.35, 0.35, 0.35), Color("ffe08a"), 1.0, false)
+	_flash.top_level = true
+	_flash.visible = false
+	add_child(_flash)
 	_emit_changed()
+
+
+func _sync_ammo() -> void:
+	for w: String in WEAPONS:
+		ammo[w] = -1 if mag[w] < 0 else mag[w] + reserve[w]
 
 
 func label() -> String:
 	var w: Dictionary = WEAPONS[current]
-	var a: int = ammo[current]
-	return w.label if a < 0 else "%s  %d" % [w.label, a]
+	if mag[current] < 0:
+		return w.label
+	return "%s  %d / %d" % [w.label, mag[current], reserve[current]]
 
 
 func _emit_changed() -> void:
+	_sync_ammo()
 	changed.emit(label())
 
 
 func select(name: String) -> void:
-	if name in owned:
+	if name in owned and name != current:
 		current = name
+		reloading = 0.0
+		bloom = 0.0
 		_emit_changed()
 
 
-func next_weapon() -> void:
+func next_weapon(step := 1) -> void:
 	var i := owned.find(current)
-	select(owned[(i + 1) % owned.size()])
+	select(owned[(i + step + owned.size()) % owned.size()])
 
+
+## Gun is up: aiming, or fired recently. The player faces the aim point.
+func is_armed() -> bool:
+	return _player.get("vehicle") == null and WEAPONS[current].kind != "melee" \
+		and (aiming or _since_shot < ARMED_TIME or _stick.length() > 0.3)
+
+
+# --- input ----------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("weapon_next"):
-		next_weapon()
+	if event.is_action_pressed("reload"):
+		reload()
+	elif event.is_action_pressed("weapon_next"):
+		_z_held = 0.0
+	elif event.is_action_released("weapon_next"):
+		if wheel_open:
+			close_wheel(true)
+		elif _z_held >= 0.0:
+			next_weapon()
+		_z_held = -1.0
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var k: int = (event as InputEventKey).physical_keycode - KEY_1
 		if k >= 0 and k < ORDER.size():
 			select(ORDER[k])
-	# Mouse fire on desktop only: on phones, taps are touch-emulated clicks.
-	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT \
-			and not Controls.is_touch_device():
-		_trigger = (event as InputEventMouseButton).pressed
+	if Controls.is_touch_device():
+		return   # taps arrive as emulated clicks: ignore them for shooting
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		match mb.button_index:
+			MOUSE_BUTTON_LEFT:
+				if wheel_open and not mb.pressed:
+					close_wheel(true)
+				else:
+					_trigger = mb.pressed
+			MOUSE_BUTTON_RIGHT:
+				aiming = mb.pressed
+			MOUSE_BUTTON_WHEEL_UP:
+				if mb.pressed and not mb.shift_pressed:
+					next_weapon(-1)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				if mb.pressed and not mb.shift_pressed:
+					next_weapon(1)
 
 
-## Touch FIRE button (and tests): hold to keep firing automatic weapons.
+## Touch FIRE (and tests): hold to keep firing automatic weapons.
 func set_trigger(down: bool) -> void:
 	_trigger = down
 
 
+## Touch aim stick: screen-space direction (zero = released).
+func set_aim_stick(v: Vector2) -> void:
+	_stick = v
+	aiming = v.length() > 0.3
+
+
+# --- weapon wheel -----------------------------------------------------------------
+
+func open_wheel() -> void:
+	wheel_open = true
+	wheel_choice = current
+	Engine.time_scale = 0.3
+	wheel_changed.emit(true)
+
+
+## Called by the HUD with the slice under the pointer / stick.
+func hover_wheel(name: String) -> void:
+	if name in owned:
+		wheel_choice = name
+
+
+func close_wheel(apply: bool) -> void:
+	if not wheel_open:
+		return
+	wheel_open = false
+	Engine.time_scale = 1.0
+	if apply:
+		select(wheel_choice)
+	wheel_changed.emit(false)
+
+
+# --- reloading ----------------------------------------------------------------------
+
+func reload() -> bool:
+	if mag[current] < 0 or reloading > 0.0:
+		return false
+	var w: Dictionary = WEAPONS[current]
+	if mag[current] >= w.mag or reserve[current] <= 0:
+		return false
+	reloading = w.reload
+	return true
+
+
+func reload_progress() -> float:
+	if reloading <= 0.0:
+		return 0.0
+	return 1.0 - reloading / WEAPONS[current].reload
+
+
+func _finish_reload() -> void:
+	var w: Dictionary = WEAPONS[current]
+	var take: int = mini(w.mag - mag[current], reserve[current])
+	mag[current] += take
+	reserve[current] -= take
+	_emit_changed()
+
+
+# --- per frame ------------------------------------------------------------------------
+
 func _process(delta: float) -> void:
+	var real_dt := delta / maxf(Engine.time_scale, 0.01)
+	if _z_held >= 0.0:
+		_z_held += real_dt
+		if _z_held > WHEEL_HOLD and not wheel_open:
+			open_wheel()
 	_cooldown -= delta
+	_since_shot += delta
+	bloom = maxf(0.0, bloom - delta * 2.5)
+	if reloading > 0.0:
+		reloading -= delta
+		if reloading <= 0.0:
+			reloading = 0.0
+			_finish_reload()
 	if _player.get("vehicle"):
 		_trigger = false
-	if _trigger and _cooldown <= 0.0:
-		fire()
-	_draw_tracers(delta)
+		aiming = false
+	if not wheel_open:
+		aim_point = _aim()
+		if (_trigger or _stick.length() > 0.55) and _cooldown <= 0.0:
+			fire(aim_point if _stick.length() > 0.55 else Vector3.INF)
+	_update_player_aim()
+	_flash_left -= delta
+	_flash.visible = _flash_left > 0.0
+	_draw_lines(delta)
 
 
-## Where the shot goes: mouse on desktop, auto-aim on touch.
+func _update_player_aim() -> void:
+	var rig = _player.get("_rig")
+	if not is_armed():
+		_player.set("aim_dir", Vector3.ZERO)
+		if rig and _player.get("vehicle") == null:
+			rig.look_offset = Vector3.ZERO
+		return
+	var d := aim_point - _player.global_position
+	d.y = 0.0
+	if d.length() > 0.2:
+		_player.set("aim_dir", d.normalized())
+	# Camera leans toward the aim, more when aiming steadily.
+	if rig:
+		var lean := minf(d.length(), 18.0) * (0.45 if aiming else 0.2)
+		rig.look_offset = d.normalized() * lean if d.length() > 0.2 else Vector3.ZERO
+
+
+## Current half-cone of spread, in degrees.
+func spread_now() -> float:
+	var w: Dictionary = WEAPONS[current]
+	var s: float = w.spread * (1.0 + bloom)
+	var v = _player.get("velocity")
+	if v is Vector3 and Vector2(v.x, v.z).length() > 1.0:
+		s *= 1.6
+	if _player.get("crouched"):
+		s *= 0.6
+	if aiming:
+		s *= 0.5
+	return s
+
+
+## Where the shot goes: mouse on desktop (with a little magnetism to nearby
+## targets), the aim stick or auto-aim on touch.
 func _aim() -> Vector3:
 	var from := _muzzle()
+	var rig = _player.get("_rig")
+	if _stick.length() > 0.3 and rig:
+		var gb: Array[Vector3] = rig.ground_basis()
+		var dir: Vector3 = (gb[1] * _stick.x - gb[0] * _stick.y).normalized()
+		return _assist(from + dir * WEAPONS[current].range * 0.6, 2.5)
 	if Controls.is_touch_device() or get_viewport() == null:
 		return _auto_aim(from)
 	var cam := get_viewport().get_camera_3d()
@@ -113,7 +295,23 @@ func _aim() -> Vector3:
 	if absf(d.y) < 0.001:
 		return _auto_aim(from)
 	var t := (from.y - o.y) / d.y
-	return o + d * t
+	return _assist(o + d * t, 1.2)
+
+
+## Snap to a damageable target close to `point` (aim assist).
+func _assist(point: Vector3, radius: float) -> Vector3:
+	var best: Damageable = null
+	var best_d := radius
+	for n in get_tree().get_nodes_in_group("damageable"):
+		var d: Damageable = n
+		if d.dead or not d.auto_aim or d.get_parent() == _player:
+			continue
+		var gp := d.global_position
+		var dist := Vector2(gp.x - point.x, gp.z - point.z).length()
+		if dist < best_d:
+			best = d
+			best_d = dist
+	return best.global_position if best else point
 
 
 func _auto_aim(from: Vector3) -> Vector3:
@@ -150,26 +348,27 @@ func _facing() -> Vector3:
 
 
 func _muzzle() -> Vector3:
-	return _player.global_position + Vector3.UP * 1.2
+	var low: bool = _player.get("crouched") == true and _player.get("popped") != true
+	return _player.global_position + Vector3.UP * (0.75 if low else 1.2)
 
+
+# --- firing ------------------------------------------------------------------------------
 
 ## Fire the current weapon. `at` aims at a world point; by default it aims
 ## with the mouse (desktop) or auto-aims (touch).
 func fire(at := Vector3.INF) -> bool:
 	var w: Dictionary = WEAPONS[current]
-	if _cooldown > 0.0:
+	if _cooldown > 0.0 or reloading > 0.0 or wheel_open:
 		return false
-	if ammo[current] == 0:
-		_player.get_tree().get_first_node_in_group("session").say("Out of ammo: %s" % w.label)
-		_trigger = false
+	if mag[current] == 0:
+		if not reload():
+			var s := Session.of(self)
+			if s:
+				s.say("Out of ammo: %s" % w.label)
+			_trigger = false
 		return false
-	_cooldown = w.rate
-	if ammo[current] > 0:
-		ammo[current] -= 1
 	aim_point = _aim() if at == Vector3.INF else at
 	var from := _muzzle()
-	# Shots go straight at the aim point (up to lamp heads, down to the
-	# road); the player turns to face it on the ground plane.
 	var dir := aim_point - from
 	var flat := Vector3(dir.x, 0, dir.z)
 	if flat.length() < 0.01:
@@ -177,6 +376,17 @@ func fire(at := Vector3.INF) -> bool:
 		dir = flat
 	flat = flat.normalized()
 	dir = dir.normalized()
+	# Tall cover in the way: you can only shoot round its edge.
+	if _player.get("in_cover") and not _player.get("cover_low") and _player.get("cover_edge") == 0 \
+			and flat.dot(_player.cover_normal) < -0.2:
+		var s2 := Session.of(self)
+		if s2:
+			s2.say("Move to the edge of the wall to shoot")
+		return false
+	_cooldown = w.rate
+	_since_shot = 0.0
+	if mag[current] > 0:
+		mag[current] -= 1
 	var vis = _player.get("_visual")
 	if vis:
 		vis.rotation.y = atan2(-flat.x, -flat.z)
@@ -190,18 +400,29 @@ func fire(at := Vector3.INF) -> bool:
 			_hit_scan(from, dir, w, 0.0)
 		_:
 			var pellets: int = w.get("pellets", 1)
+			var cone := spread_now()
 			for i in pellets:
-				var spread := deg_to_rad(randf_range(-1.0, 1.0) * w.get("spread", 0.0))
-				_hit_scan(from, dir.rotated(Vector3.UP, spread), w, w.dmg)
+				var a := deg_to_rad(randf_range(-1.0, 1.0) * cone)
+				_hit_scan(from, dir.rotated(Vector3.UP, a), w, w.dmg)
+	bloom = minf(bloom + w.kick, 3.0)
+	if w.kind == "bullet":
+		_flash.global_position = from + flat * 0.9
+		_flash_left = 0.05
+		Fx.debris(get_parent(), _player.global_position + Vector3.UP * 1.1 + flat.cross(Vector3.UP) * 0.3,
+			Color("d4a017"), 1, 0.06, 2.5)   # shell casing
+		var rig = _player.get("_rig")
+		if rig:
+			rig.shake(w.kick * 0.12)
 	var session := Session.of(self)
 	if session:
 		session.add_heat(w.heat)
 		if w.kind == "bullet":
 			session.add_chaos(1)
 	if w.kind == "bullet":
-		# Gunfire: the whole street notices.
 		for ped in get_tree().get_nodes_in_group("pedestrians"):
 			ped.panic_from(from, 28.0)
+	if mag[current] == 0 and reserve[current] > 0:
+		reload()
 	_emit_changed()
 	return true
 
@@ -225,7 +446,6 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 		for c in (hit.collider as Node).get_children():
 			if c is Damageable:
 				hit_target = c
-	# Small props and people have no physics body: sphere tests.
 	var best := wall_dist
 	for n in get_tree().get_nodes_in_group("damageable"):
 		var d: Damageable = n
@@ -238,6 +458,8 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 	var end := from + dir * best
 	if hit_target:
 		hit_target.last_hit = end
+		if hit_target.auto_aim:
+			hit_confirmed.emit()
 		match w.kind:
 			"paint":
 				var h := hit_target.get_parent().find_children("*", "Hackable", false, false)
@@ -252,20 +474,29 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 			_:
 				hit_target.take(dmg, "bullet", from)
 	if w.kind != "melee":
-		_tracer_lines.append([from, end, 0.08])
+		_tracer_lines.append([from, end, 0.06, Color(1.0, 0.9, 0.55)])
 
 
-func _draw_tracers(delta: float) -> void:
-	if _tracer_lines.is_empty() and _tracer_mesh.get_surface_count() == 0:
-		return
+func _draw_lines(delta: float) -> void:
 	_tracer_mesh.clear_surfaces()
 	for t in _tracer_lines:
 		t[2] -= delta
 	_tracer_lines = _tracer_lines.filter(func(t): return t[2] > 0.0)
-	if _tracer_lines.is_empty():
+	var laser: bool = aiming and is_armed() and WEAPONS[current].kind in ["bullet", "taser", "paint"]
+	if _tracer_lines.is_empty() and not laser:
 		return
 	_tracer_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
 	for t in _tracer_lines:
+		_tracer_mesh.surface_set_color(t[3])
 		_tracer_mesh.surface_add_vertex(t[0])
+		_tracer_mesh.surface_set_color(t[3])
 		_tracer_mesh.surface_add_vertex(t[1])
+	if laser:
+		# Laser sight while aiming steadily.
+		var from := _muzzle()
+		var col := Color(1.0, 0.15, 0.2)
+		_tracer_mesh.surface_set_color(col)
+		_tracer_mesh.surface_add_vertex(from)
+		_tracer_mesh.surface_set_color(col)
+		_tracer_mesh.surface_add_vertex(aim_point)
 	_tracer_mesh.surface_end()

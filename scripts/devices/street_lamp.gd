@@ -7,6 +7,8 @@ const HEAD := Vector3(0.6, 0.35, 0.6)
 var powered := true
 var _head: MeshInstance3D
 var _broken_left := 0.0
+var pools: LightPools
+var pool := -1
 
 
 func _ready() -> void:
@@ -67,6 +69,8 @@ func set_power(on: bool) -> void:
 
 func _apply() -> void:
 	var lit := powered and _broken_left <= 0.0
+	if pools:
+		pools.set_on(pool, lit)
 	StyleKit.recolor(_head, HEAD, StyleKit.color("lamp") if lit else Color("4a4458"), 1.0 if lit else 0.0)
 
 
