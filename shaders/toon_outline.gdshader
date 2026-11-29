@@ -10,12 +10,12 @@ uniform vec4 outline_color : source_color = vec4(0.09, 0.06, 0.13, 1.0);
 uniform float outline_width = 0.07;
 
 varying vec3 world_pos;
-varying float no_xray;
+varying flat float no_xray;
 
 void vertex() {
 	VERTEX += vec3(UV.x, UV.y, UV2.x) * outline_width;
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	no_xray = UV2.y;
+	no_xray = step(0.25, fract(UV2.y + 0.01));
 }
 
 void fragment() {

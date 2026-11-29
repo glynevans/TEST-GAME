@@ -29,10 +29,6 @@ const ROAD_HALF := LANE_WIDTH + SHOULDER          # two lanes, one way
 const PAVEMENT := 5.0
 const FRONT := ROAD_HALF + PAVEMENT                 # building line from centreline
 
-const SHOP_NAMES := [
-	"VINYL", "BOOTS", "TATTOO", "NOODLES", "VINTAGE", "RECORDS", "PUNK",
-	"CAFE", "GUITARS", "KEBAB", "NEON", "THRIFT", "COMICS", "PIERCING",
-]
 
 @export var world_seed := 1975
 @export var car_count := 11
@@ -49,6 +45,8 @@ var camera_rig: IsoCameraRig
 var hud: CanvasLayer
 var touch: CanvasLayer
 var lights: Array[Node3D] = []
+## Every building on the block, in build order (see BuildingData).
+var buildings: Array[BuildingData] = []
 ## +1 if AI lanes run in the direction of increasing loop distance, else -1.
 var traffic_sign := 1.0
 
@@ -226,7 +224,7 @@ func _process(delta: float) -> void:
 
 func _build_ground() -> void:
 	var g := StyleKit.Builder.new()
-	g.box(Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420), StyleKit.color("pavement"), 0.0, false)
+	g.box(Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420), StyleKit.color("pavement"), 0.0, false, StyleKit.Tile.PAVING)
 	g.flush_to(self, "Ground")
 	StyleKit.collider(self, Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420))
 
@@ -377,7 +375,7 @@ func _build_road_paint() -> void:
 		var basis := Basis.looking_at(loop_sample(s + step * 0.5)[1], Vector3.UP)
 		for side in [-1.0, 1.0]:
 			_street.box(Transform3D(basis, loop_offset(s + step * 0.5, side * (ROAD_HALF + 0.2)) + Vector3.UP * 0.08),
-				Vector3(0.45, 0.22, step * 1.4), StyleKit.color("kerb"), 0.0, false)
+				Vector3(0.45, 0.22, step * 1.4), StyleKit.color("kerb"), 0.0, false, StyleKit.Tile.CONCRETE)
 		if i % 3 == 0:
 			_street.box(Transform3D(basis, loop_offset(s, 0.0) + Vector3.UP * 0.03),
 				Vector3(0.22, 0.02, 2.4), StyleKit.color("zebra"), 0.0, false)
@@ -401,7 +399,7 @@ func _build_buildings() -> void:
 	_build_row("InnerW", Vector3(-A + FRONT, 0, lz), Vector3.FORWARD, Vector3.RIGHT, 2 * lz, 9.0)
 
 
-## A row of shops merged into one mesh (+ one mesh of lit windows).
+## A row of buildings merged into one mesh (+ one mesh of lit windows).
 ## `start` is on the building line, `dir` runs along the row, `out` points
 ## away from the road.
 func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, length: float, depth: float) -> void:
@@ -413,62 +411,137 @@ func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, le
 	var x := 0.0
 	while x < length - 3.0:
 		var w := minf(rng.randf_range(6.0, 12.0), length - x)
-		var h := rng.randf_range(8.0, 17.0)
+		var data := BuildingData.roll(rng, w, depth, rng.randf_range(8.0, 17.0))
+		if data.use == "house":
+			data.height = minf(data.height, 12.0)   # terraces are lower than shops
+			data.floors = maxi(2, int(data.height / 3.2))
 		var centre := start + dir * (x + w * 0.5) + out * (depth * 0.5)
-		_build_shop(row, solid, lit, Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre), w, h, depth)
+		data.lot = Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre)
+		buildings.append(data)
+		_build_building(row, solid, lit, data)
 		x += w
-	solid.flush_to(row, "Shops")
+	solid.flush_to(row, "Buildings")
 	var lit_mi := lit.flush_to(row, "LitWindows")
 	if lit_mi:
 		_lit_meshes.append(lit_mi)
 
 
-func _build_shop(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, lot: Transform3D,
-		w: float, h: float, d: float) -> void:
-	var facade := StyleKit.facade(rng)
-	var front_z := -d * 0.5
-	solid.box(lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0)), Vector3(w - 0.15, h, d), facade)
-	StyleKit.collider(row, lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0)), Vector3(w - 0.15, h, d))
-	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3), facade.darkened(0.35))
+func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var h := b.height
+	var d := b.depth
+	var fz := b.front_z()
+	var facade := _facade_colour(b)
+	var body := lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0))
+	solid.box(body, Vector3(w - 0.15, h, d), facade, 0.0, true, b.facade_tile())
+	StyleKit.collider(row, body, Vector3(w - 0.15, h, d))
+	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3),
+		facade.darkened(0.35), 0.0, true, StyleKit.Tile.CONCRETE)
 	if rng.randf() < 0.4:
 		solid.box(lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 1.0, 0)),
-			Vector3(2.0, 1.2, 2.0), Color("9a9ab0"))
-	solid.box(lot * Transform3D(Basis(), Vector3(0, 3.5, front_z - 0.15)), Vector3(w - 0.6, 1.0, 0.35), StyleKit.facade(rng))
+			Vector3(2.0, 1.2, 2.0), Color("9a9ab0"), 0.0, true, StyleKit.Tile.CORRUGATED)
 
-	var label := Label3D.new()
-	label.text = SHOP_NAMES[rng.randi() % SHOP_NAMES.size()]
-	label.font_size = 96
-	label.pixel_size = 0.008
-	label.outline_size = 18
-	label.modulate = Color("fff6e0")
-	label.outline_modulate = StyleKit.color("ink")
-	label.transform = lot * Transform3D(Basis(Vector3.UP, PI), Vector3(0, 3.5, front_z - 0.36))
-	label.shaded = false
-	row.add_child(label)
+	if b.use == "house":
+		_build_house_front(solid, lit, b)
+	else:
+		_build_shop_front(row, solid, lit, b)
 
-	# Shop window and upper windows: lit ones go in the blackout mesh.
-	lit.box(lot * Transform3D(Basis(), Vector3(0, 1.4, front_z - 0.05)), Vector3(w - 1.6, 2.1, 0.12), StyleKit.color("window_lit"), 0.5)
-	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, front_z - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
+	# Upper-floor sash windows: lit ones go in the blackout mesh.
 	var cols := maxi(1, int(w / 2.6))
 	var floor_y := 5.6
 	while floor_y < h - 1.6:
 		for c in cols:
-			var t := lot * Transform3D(Basis(), Vector3((c - (cols - 1) * 0.5) * (w / cols), floor_y, front_z - 0.07))
+			var wx := (c - (cols - 1) * 0.5) * (w / cols)
+			var t := lot * Transform3D(Basis(), Vector3(wx, floor_y, fz - 0.07))
 			if rng.randf() < 0.35:
-				lit.box(t, Vector3(1.1, 1.5, 0.12), StyleKit.color("window_lit"), 0.6)
+				lit.box(t, Vector3(1.1, 1.6, 0.12), StyleKit.color("window_lit"), 0.6, true, StyleKit.Tile.SASH_WINDOW)
 			else:
-				solid.box(t, Vector3(1.1, 1.5, 0.12), StyleKit.color("window_dark"))
+				solid.box(t, Vector3(1.1, 1.6, 0.12), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
+			b.windows.append(Transform3D(Basis(), Vector3(wx, floor_y, fz)))
 		floor_y += 3.2
 
-	# Cash machine in some shopfronts.
-	if rng.randf() < 0.2 and w > 7.0:
+	# Fly-posters on some ground floors.
+	if rng.randf() < 0.35:
+		var px := (w * 0.5 - 0.55) * (1.0 if rng.randf() < 0.5 else -1.0)
+		var poster: int = StyleKit.Tile.POSTER_A + rng.randi() % 4
+		solid.box(lot * Transform3D(Basis(), Vector3(px, 1.6, fz - 0.03)), Vector3(0.8, 1.1, 0.06),
+			Color.WHITE, 0.0, true, poster)
+
+
+func _facade_colour(b: BuildingData) -> Color:
+	if b.use == "house":
+		# London stock brick, red brick, or painted like the rest of Camden.
+		var bricks := [Color("d9bf8f"), Color("c0644a"), Color("e8d6b5")]
+		if rng.randf() < 0.6:
+			return bricks[rng.randi() % bricks.size()]
+	return StyleKit.facade(rng)
+
+
+func _build_house_front(solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
+	var lot := b.lot
+	var fz := b.front_z()
+	var door_x := (b.width * 0.5 - 1.3) * (1.0 if b.seed % 2 == 0 else -1.0)
+	var door_cols := [Color("1a1024"), Color("ee4266"), Color("0ead69"), Color("4cc9f0"), Color("ffd23f")]
+	solid.box(lot * Transform3D(Basis(), Vector3(door_x, 1.25, fz - 0.06)), Vector3(1.2, 2.3, 0.12),
+		door_cols[b.seed % 5], 0.0, true, StyleKit.Tile.FRONT_DOOR)
+	solid.box(lot * Transform3D(Basis(), Vector3(door_x, 0.12, fz - 0.5)), Vector3(1.6, 0.24, 0.9),
+		Color("cfc6bd"), 0.0, true, StyleKit.Tile.CONCRETE)
+	b.doors.append(Transform3D(Basis(), Vector3(door_x, 0, fz)))
+	# Bay window on the other side of the door.
+	var bay_x := -door_x * 0.55
+	solid.box(lot * Transform3D(Basis(), Vector3(bay_x, 1.5, fz - 0.6)), Vector3(2.8, 3.0, 1.2),
+		Color.from_hsv(float(b.seed % 360) / 360.0, 0.12, 0.95), 0.0, true, StyleKit.Tile.RENDER)
+	var glass := lot * Transform3D(Basis(), Vector3(bay_x, 1.7, fz - 1.24))
+	if rng.randf() < 0.5:
+		lit.box(glass, Vector3(2.2, 1.8, 0.08), StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SASH_WINDOW)
+	else:
+		solid.box(glass, Vector3(2.2, 1.8, 0.08), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
+	# Low front wall.
+	solid.box(lot * Transform3D(Basis(), Vector3(bay_x, 0.35, fz - 1.9)), Vector3(b.width - 2.4, 0.7, 0.3),
+		Color("b8a99a"), 0.0, true, StyleKit.Tile.BRICK)
+
+
+func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	solid.box(lot * Transform3D(Basis(), Vector3(0, 3.5, fz - 0.15)), Vector3(w - 0.6, 1.0, 0.35),
+		StyleKit.facade(rng), 0.0, true, StyleKit.Tile.SIGN_FRAME)
+	if b.sign_text != "":
+		var label := Label3D.new()
+		label.text = b.sign_text
+		label.font_size = 96 if b.sign_text.length() < 9 else 72
+		label.pixel_size = 0.008
+		label.outline_size = 18
+		label.modulate = Color("fff6e0")
+		label.outline_modulate = StyleKit.color("ink")
+		label.transform = lot * Transform3D(Basis(Vector3.UP, PI), Vector3(0, 3.5, fz - 0.36))
+		label.shaded = false
+		row.add_child(label)
+
+	var glass_size := Vector3(w - 1.6, 2.1, 0.12)
+	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
+	if rng.randf() < 0.2 and b.use != "bank":
+		# Closed: roller shutter down, often tagged.
+		var tagged := rng.randf() < 0.6
+		var tile: int = (StyleKit.Tile.GRAFFITI_A + rng.randi() % 3) if tagged else StyleKit.Tile.SHUTTER
+		solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.1)), glass_size,
+			Color.WHITE if tagged else Color("a9adb8"), 0.0, true, tile)
+	else:
+		lit.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.05)), glass_size,
+			StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SHOPFRONT)
+	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
+
+	# Cash machines: always at a bank, sometimes elsewhere.
+	if b.use == "bank" or (rng.randf() < 0.15 and w > 7.0):
 		var atm: Node3D = AtmScript.new()
-		atm.transform = lot * Transform3D(Basis(), Vector3(w * 0.5 - 1.0, 0, front_z - 0.15))
+		atm.transform = lot * Transform3D(Basis(), Vector3(w * 0.5 - 1.0, 0, fz - 0.15))
 		row.add_child(atm)
 
 	# Now and then, a giant boot over the shop: Camden's oversized signage.
 	if rng.randf() < 0.12:
-		var boot := lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.2, w * 0.2), 5.2, front_z - 1.3))
+		var boot := lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.2, w * 0.2), 5.2, fz - 1.3))
 		var leather := Color("161320")
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 1.3, 0)), Vector3(1.6, 2.6, 1.6), leather)
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 0.5, -0.7)), Vector3(1.6, 1.0, 3.0), leather)
@@ -486,7 +559,7 @@ func _build_market() -> void:
 				continue
 			var stall := Transform3D(Basis(), Vector3(x, 0, z))
 			var canopy := StyleKit.facade(rng)
-			_props.box(stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6), Color("8d6e63"))
+			_props.box(stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6), Color("8d6e63"), 0.0, true, StyleKit.Tile.BOARDS)
 			StyleKit.collider(self, stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6))
 			for post_x in [-1.5, 1.5]:
 				_props.box(stall * Transform3D(Basis(), Vector3(post_x, 1.3, -0.7)), Vector3(0.15, 2.6, 0.15), Color("3e2f2a"))
@@ -511,9 +584,9 @@ func _build_bridge() -> void:
 	var iron := Color("2b4a5c")
 	for side in [-1.0, 1.0]:
 		var pier := at * Transform3D(Basis(), Vector3(side * (FRONT - 0.5), 3.3, 0))
-		_props.box(pier, Vector3(1.6, 6.6, 6.0), iron.darkened(0.2))
+		_props.box(pier, Vector3(1.6, 6.6, 6.0), Color("a0603f"), 0.0, true, StyleKit.Tile.BRICK)
 		StyleKit.collider(self, pier, Vector3(1.6, 6.6, 6.0))
-	_props.box(at * Transform3D(Basis(), Vector3(0, 7.4, 0)), Vector3(FRONT * 2.0 + 4.0, 1.6, 6.4), iron)
+	_props.box(at * Transform3D(Basis(), Vector3(0, 7.4, 0)), Vector3(FRONT * 2.0 + 4.0, 1.6, 6.4), iron, 0.0, true, StyleKit.Tile.CORRUGATED)
 	for face in [-1.0, 1.0]:
 		var sign_label := Label3D.new()
 		sign_label.text = "CAMDEN"

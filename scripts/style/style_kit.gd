@@ -34,8 +34,19 @@ const PALETTE := {
 const FACADES: Array[Color] = [
 	Color("ff5d8f"), Color("ffd23f"), Color("3bceac"), Color("7b5cff"),
 	Color("ee4266"), Color("0ead69"), Color("ff8c42"), Color("4cc9f0"),
-	Color("f72585"), Color("b5179e"), Color("2b2d42"), Color("e9c46a"),
+	Color("f72585"), Color("b5179e"), Color("5a5f80"), Color("e9c46a"),
 ]
+
+## Detail tiles in res://art/atlas.png (made by tools/make_atlas.gd).
+## 0-31 repeat across a surface; 32+ stretch to fit one face of a box.
+enum Tile {
+	FLAT = 0, BRICK = 1, RENDER = 2, BOARDS = 3, CORRUGATED = 4, SHUTTER = 5,
+	SLATE = 6, PAVING = 7, ASPHALT = 8, CONCRETE = 9, CHECKER = 10, CARPET = 11,
+	FLOORBOARDS = 12, WALL_TILES = 13,
+	SASH_WINDOW = 32, SHOPFRONT = 33, FRONT_DOOR = 34, SIGN_FRAME = 35,
+	POSTER_A = 36, POSTER_B = 37, POSTER_C = 38, POSTER_D = 39,
+	GRAFFITI_A = 40, GRAFFITI_B = 41, GRAFFITI_C = 42,
+}
 
 static var _solid: ShaderMaterial
 static var _outline: ShaderMaterial
@@ -57,6 +68,7 @@ static func material() -> ShaderMaterial:
 		_outline.shader = load("res://shaders/toon_outline.gdshader")
 		_solid = ShaderMaterial.new()
 		_solid.shader = load("res://shaders/toon_solid.gdshader")
+		_solid.set_shader_parameter("atlas", load("res://art/atlas.png"))
 		_solid.next_pass = _outline
 	return _solid
 
@@ -79,17 +91,17 @@ static func instance(mesh: Mesh) -> MeshInstance3D:
 
 ## A single cached box mesh. Same args = same mesh object, so swapping a
 ## lamp between on/off is just assigning a different cached mesh.
-static func box_mesh(size: Vector3, tint: Color, glow := 0.0, xray := true) -> ArrayMesh:
-	var key := "%s|%s|%s|%s" % [size, tint.to_html(), glow, xray]
+static func box_mesh(size: Vector3, tint: Color, glow := 0.0, xray := true, tile := 0) -> ArrayMesh:
+	var key := "%s|%s|%s|%s|%s" % [size, tint.to_html(), glow, xray, tile]
 	if not _box_cache.has(key):
 		var b := Builder.new()
-		b.box(Transform3D.IDENTITY, size, tint, glow, xray)
+		b.box(Transform3D.IDENTITY, size, tint, glow, xray, tile)
 		_box_cache[key] = b.commit()
 	return _box_cache[key]
 
 
-static func box(size: Vector3, tint: Color, glow := 0.0, xray := true) -> MeshInstance3D:
-	return instance(box_mesh(size, tint, glow, xray))
+static func box(size: Vector3, tint: Color, glow := 0.0, xray := true, tile := 0) -> MeshInstance3D:
+	return instance(box_mesh(size, tint, glow, xray, tile))
 
 
 ## Recolour a box made by box(): swaps in the cached mesh for that colour.
@@ -131,12 +143,13 @@ class Builder:
 	var uv2 := PackedVector2Array()
 	var indices := PackedInt32Array()
 
-	func box(t: Transform3D, size: Vector3, tint: Color, glow := 0.0, xray := true) -> void:
+	## `tile` picks a detail tile from the atlas (StyleKit.Tile); 0 = plain.
+	func box(t: Transform3D, size: Vector3, tint: Color, glow := 0.0, xray := true, tile := 0) -> void:
 		var half := size * 0.5
 		var rot := t.basis.orthonormalized()
 		var c := tint.srgb_to_linear()
 		c.a = glow
-		var flag := 0.0 if xray else 1.0
+		var flag := float(tile) + (0.0 if xray else 0.5)
 		for face: Array in FACES:
 			var base := verts.size()
 			var n: Vector3 = rot * (face[0] as Vector3)

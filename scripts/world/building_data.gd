@@ -1,0 +1,90 @@
+class_name BuildingData
+extends RefCounted
+## What a building is, independent of how it's drawn. The exterior is built
+## from this now; interiors (Stage 3b) are generated from the same record
+## and seed only when the scanner needs them.
+
+## Ground-floor uses. Upper floors are flats, offices or storage (see upper_use).
+const USES := {
+	"house":   {"sign": "",        "facade": "brick",  "upper": "home",   "weight": 5},
+	"records": {"sign": "RECORDS", "facade": "render", "upper": "flat",   "weight": 2},
+	"vinyl":   {"sign": "VINYL",   "facade": "render", "upper": "flat",   "weight": 1},
+	"takeaway": {"sign": "",       "facade": "render", "upper": "flat",   "weight": 2,
+		"names": ["KEBAB", "NOODLES", "FRIED", "PIZZA"]},
+	"tattoo":  {"sign": "TATTOO",  "facade": "brick",  "upper": "flat",   "weight": 1},
+	"piercing": {"sign": "PIERCING", "facade": "render", "upper": "flat", "weight": 1},
+	"vintage": {"sign": "",        "facade": "render", "upper": "flat",   "weight": 2,
+		"names": ["VINTAGE", "THRIFT", "RETRO"]},
+	"cafe":    {"sign": "CAFE",    "facade": "render", "upper": "flat",   "weight": 2},
+	"pub":     {"sign": "",        "facade": "brick",  "upper": "function_room", "weight": 1,
+		"names": ["THE RAVEN", "THE LOCKKEEPER", "THE BLACK CAT", "THE STAR"]},
+	"bank":    {"sign": "",        "facade": "render", "upper": "office", "weight": 1,
+		"names": ["NORTHBANK", "LUCKY 7s BETS"]},
+	"guitars": {"sign": "GUITARS", "facade": "brick",  "upper": "rehearsal", "weight": 1},
+	"comics":  {"sign": "COMICS",  "facade": "render", "upper": "flat",   "weight": 1},
+	"cowork":  {"sign": "",        "facade": "render", "upper": "office", "weight": 1,
+		"names": ["HUB NW1", "DESKSPACE"]},
+}
+
+## Interior variants per use; 3b picks one by seed.
+const VARIANTS := {
+	"house": ["family home", "student flat-share", "posh renovation"],
+	"flat": ["tidy flat", "messy bedsit", "crypto flat"],
+	"office": ["startup", "call centre"],
+	"records": ["indie", "punk", "DJ shop"],
+}
+
+var use := "house"
+var variant := ""
+var sign_text := ""
+var seed := 0
+var floors := 1
+var width := 8.0
+var depth := 10.0
+var height := 10.0
+var lot := Transform3D.IDENTITY     # centre of the footprint; local -Z faces the street
+var doors: Array[Transform3D] = []  # local to the lot
+var windows: Array[Transform3D] = []
+
+
+func front_z() -> float:
+	return -depth * 0.5
+
+
+func is_shop() -> bool:
+	return use != "house"
+
+
+func upper_use() -> String:
+	return USES[use].upper
+
+
+func facade_tile() -> int:
+	return StyleKit.Tile.BRICK if USES[use].facade == "brick" else StyleKit.Tile.RENDER
+
+
+## Pick a weighted-random use and fill in the derived fields.
+static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float) -> BuildingData:
+	var b := BuildingData.new()
+	var total := 0
+	for key: String in USES:
+		total += USES[key].weight
+	var pick := rng.randi() % total
+	for key: String in USES:
+		pick -= USES[key].weight
+		if pick < 0:
+			b.use = key
+			break
+	var info: Dictionary = USES[b.use]
+	b.sign_text = info.sign
+	if info.has("names"):
+		b.sign_text = info.names[rng.randi() % info.names.size()]
+	b.seed = rng.randi()
+	b.width = w
+	b.depth = d
+	b.height = h
+	b.floors = maxi(2, int(h / 3.2))
+	var vkey := b.use if VARIANTS.has(b.use) else b.upper_use()
+	if VARIANTS.has(vkey):
+		b.variant = VARIANTS[vkey][b.seed % VARIANTS[vkey].size()]
+	return b

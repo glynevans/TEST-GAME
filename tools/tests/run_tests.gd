@@ -28,6 +28,7 @@ func _run() -> void:
 	await _test_lights_and_chaos()
 	await _test_pedestrians()
 	await _test_touch()
+	_test_buildings()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -235,6 +236,30 @@ func _test_touch() -> void:
 	_touch(4, hack_btn[0], false)
 	await _frames(2)
 	_check(target != null and (session.chaos > chaos or session.money > 0), "HACK button hacks the current target")
+
+
+# --- Stage 3a: building data and detail textures --------------------------------
+
+func _test_buildings() -> void:
+	var list: Array = world.buildings
+	_check(list.size() >= 40, "every lot has building data (%d)" % list.size())
+	var uses := {}
+	var signs_ok := true
+	var doors_ok := true
+	for b: BuildingData in list:
+		uses[b.use] = true
+		var fixed: String = BuildingData.USES[b.use].sign
+		if fixed != "" and b.sign_text != fixed:
+			signs_ok = false
+		if b.doors.is_empty():
+			doors_ok = false
+	_check(uses.has("house") and uses.size() >= 6, "a mix of houses and shop types (%d uses)" % uses.size())
+	_check(signs_ok, "shop signs match what the building is used for")
+	_check(doors_ok, "every building has a front door recorded")
+	var houses := list.filter(func(b): return b.use == "house")
+	_check(houses.all(func(b): return b.variant != ""), "houses get an interior variant")
+	var atlas = StyleKit.material().get_shader_parameter("atlas")
+	_check(atlas is Texture2D and atlas.get_width() == 512, "detail atlas is loaded into the shared material")
 
 
 func _test_draw_budget() -> void:
