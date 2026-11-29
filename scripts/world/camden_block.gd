@@ -189,6 +189,9 @@ func _build_environment() -> void:
 	add_child(_sun)
 	if low_spec:
 		get_viewport().scaling_3d_scale = 0.8
+		# Lay the UI out for a smaller screen so text and touch buttons
+		# come out big enough for thumbs on a phone.
+		get_window().content_scale_size = Vector2i(960, 540)
 
 
 func blackout_active() -> bool:

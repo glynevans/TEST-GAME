@@ -45,12 +45,20 @@ func _ready() -> void:
 
 
 func _anchor_top_right(l: Label, top: float) -> void:
-	l.anchor_left = 1.0
-	l.anchor_right = 1.0
-	l.offset_left = -420
-	l.offset_right = -20
-	l.offset_top = top + (90 if Controls.is_touch_device() else 0)
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	l.offset_top = top
+	if Controls.is_touch_device():
+		# Top centre on phones: the corners belong to the touch buttons.
+		l.anchor_left = 0.5
+		l.anchor_right = 0.5
+		l.offset_left = -220
+		l.offset_right = 220
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	else:
+		l.anchor_left = 1.0
+		l.anchor_right = 1.0
+		l.offset_left = -420
+		l.offset_right = -20
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
 
 func bind(world: Node) -> void:
@@ -76,7 +84,8 @@ func _refresh() -> void:
 		return
 	_stats.text = "£%d   chaos %d" % [_session.money, _session.chaos]
 	var stars := _session.stars()
-	_heat.text = "HEAT " + "★".repeat(stars) + "☆".repeat(5 - stars)
+	# Plain characters: the web build's default font has no star glyphs.
+	_heat.text = "HEAT [" + "#".repeat(stars) + "-".repeat(5 - stars) + "]"
 
 
 func _make_label(text: String, size: int) -> Label:
