@@ -51,32 +51,78 @@ cut-out, one Camden block with a traffic loop, hackable lights and cars.
   drag-to-orbit and pinch zoom. Lower graphics settings on phones.
 - First web build tested in a browser, and served to phones on the home Wi-Fi.
 
-### Stage 3 — scanner, interiors, detail, weapons and destruction (next)
+### Stage 3 — scanner, interiors, detail, weapons and destruction (in progress)
 Full plan: [STAGE3.md](STAGE3.md).
-- **3a** Every building knows its use (house, flat, record shop, pub, bank...);
-  pixel-art detail textures on the voxels from one small atlas.
-- **3b** Scanner app: with it open, and a high enough scan level, see into
-  buildings; interiors match the building's use, with variants.
-- **3c** Hack appliances and internal wiring; hack doors, shutters and windows;
-  walk inside buildings.
-- **3d** Weapons and voxel destruction of cars, props, glass and facades.
-- **3e** Cooler Camden: rail viaduct and trains, the canal and lock, neon and
-  murals, rooftops, day and night, street life.
-- **3f** Voxel art: MagicaVoxel character, props and a modular building kit.
+- **3a** ✅ Every building has a use, and pixel-art detail textures.
+- **3b** ✅ Scanner app and building interiors.
+- **3c** ✅ Appliances, wiring, doors, windows, going inside.
+- Also done: solid buildings with a player silhouette, car theft, GTA-style HUD.
+- **3d** Weapons and destruction.
+  - ✅ Seven weapons, all owned from the start.
+  - ✅ Cars that burn and explode, people knocked down, breakable props and glass.
+  - Still to do:
+    - Explosion craters in building walls.
+    - More breakable props: bins, benches, stalls and trees.
+    - Upper-floor windows that break.
+    - A cap on how much debris is on screen at once.
+- **3e** Better car controls (new).
+  - Handling:
+    - A handbrake (Space) for skids and handbrake turns.
+    - Real grip and drift, and body roll you can see.
+    - Each vehicle handles differently: car, black cab, van, bus, motorbike.
+  - Speed and steering:
+    - Acceleration and top speed per vehicle, plus a short boost.
+    - Steering that tightens at low speed and loosens at high speed.
+    - Kerbs and pavements that bump and slow you.
+  - Damage while driving:
+    - Your car takes damage as you crash, with smoke, fire and explosions from 3d.
+    - Doors and bumpers fall off.
+  - Camera: looks ahead in the direction you're driving, and zooms out with speed.
+  - Phone controls:
+    - Accelerator and brake pedals on the right, and a steering stick on the left.
+    - An option to steer by tilting the phone.
+  - Extras:
+    - Horn (H) to scatter people, and shooting out of the window while driving.
+    - A car radio that changes the music.
+  - Getting in and out:
+    - Shorter enter and exit animations.
+    - Getting out while moving rolls you onto the road.
+- **3f** Cooler Camden.
+  - Rail viaduct with trains, and Regent's Canal with its lock.
+  - Neon signs, murals, rooftops, day and night, street life.
+- **3g** Voxel art.
+  - Character and props from MagicaVoxel.
+  - A modular building kit.
 
 ### Stage 4 — world and consequences
-- Police response tied to heat (drones, then officers), escape and hide.
-- More districts: Camden Lock and the Stables Market, Regent's Canal, Chalk
+- **Player health:** a health bar, getting hurt, and being knocked out or
+  arrested, with our own names for those moments rather than copied ones.
+  Respawn at a safe house with a cost.
+- **Police tied to heat:**
+  - Drones at 1–2 stars, patrol cars at 3, armed response at 4–5.
+  - Car chases that use the 3e handling.
+  - Escape by breaking line of sight, hiding inside, changing cars, or hacking
+    traffic and CCTV.
+- **Economy:**
+  - Every weapon is owned from the start; money buys ammo, armour, scanner
+    upgrades and hack upgrades.
+  - Fences who buy stolen cars and intel.
+- **More districts:** Camden Lock and the Stables Market, Regent's Canal, Chalk
   Farm and the Roundhouse. Load one district at a time to keep web memory low.
-- Missions and contacts (`dialogue-systems`), a phone UI, unlockable hacks.
-- Save to the browser's local storage (`save-systems`).
+- **Missions:** missions and contacts (`dialogue-systems`), a phone UI with
+  messages and a map, and unlockable hacks.
+- **Saving:** save to the browser's local storage (`save-systems`).
 
 ### Stage 5 — polish and ship
-- Audio: short compressed SFX, one music loop per district; start audio on the
-  first tap (browsers block it until then).
-- Game feel: screen shake, hit-stop and glitch effects on hacks (`game-feel`).
-- Performance pass on a real mid-range phone (`performance-optimization`).
-- Publish the HTML5 build on itch.io (`itch-publish`).
+- **Audio:**
+  - Short compressed sound effects: guns, engines, alarms and hacks.
+  - One music loop per district and the car radio.
+  - Start audio on the first tap (browsers block it until then).
+- **Game feel:** screen shake, hit-stop and glitch effects on hacks (`game-feel`).
+- **Menus:** title screen, settings (graphics quality, controls, volume) and
+  key rebinding.
+- **Performance:** a pass on a real mid-range phone (`performance-optimization`).
+- **Publish:** the HTML5 build on itch.io (`itch-publish`).
 
 ## How to check work
 - `godot --headless --path . --script res://tools/tests/run_tests.gd` (logic tests)

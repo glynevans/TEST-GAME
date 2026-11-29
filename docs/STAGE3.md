@@ -175,7 +175,7 @@ damage and bring the most heat.
 | **SMG** | Fast fire, shreds cars and props, weak at range | very high |
 | **Shotgun** | Short range, blows out shopfronts and doors | very high |
 
-- Guns are bought or found (Stage 4 can gate them behind contacts).
+- The player starts with every weapon. Money buys ammo (Stage 4).
 - People who are shot drop in a stylised voxel tumble (no gore) and the whole
   street panics. Police treat gunfire as top priority.
 - Ammo is limited and shown on the HUD.
