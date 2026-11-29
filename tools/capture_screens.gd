@@ -76,6 +76,33 @@ func _run() -> void:
 	sc.change_floor(1)
 	await _frames(40)
 	_save("09_scan_level3_floor1")
+	sc.change_floor(-1)
+	await _frames(20)
+	_save("10_scan_level3_wiring")
+	sc.set_open(false)
+
+	# Go inside a house.
+	var house: BuildingData = null
+	for cand: BuildingData in world.buildings:
+		if cand.use == "house" and cand.floors > 1:
+			house = cand
+			break
+	var door: Node3D = null
+	for e in get_nodes_in_group("entrances"):
+		if e.building == house:
+			door = e
+	player.global_position = door.global_position + door.global_basis * Vector3(0, 0.3, -1.5)
+	player.reset_physics_interpolation()
+	door.on_hack("unlock")
+	house.alarm_armed = false
+	world.inside.try_use()
+	var hout: Vector3 = house.lot.basis * Vector3(0, 0, -1)
+	await _view(rad_to_deg(atan2(-hout.x, -hout.z)) + 180.0 + 30.0, -58.0, 18.0)
+	await _frames(30)
+	_save("11_inside_house")
+	world.inside.change_floor(1)
+	await _frames(30)
+	_save("12_inside_upstairs")
 	quit(0)
 
 

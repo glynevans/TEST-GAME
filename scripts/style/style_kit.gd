@@ -107,6 +107,21 @@ static func update_scan(active: bool, centre: Vector3, radius: float, cut_height
 		m.set_shader_parameter("cut_height", cut_height)
 
 
+## Open up to 4 single buildings regardless of the scanner (inside one, or
+## its smart glass cleared). rects: world (min x, min z, max x, max z).
+static func update_reveals(rects: Array[Vector4], cuts: Array[float]) -> void:
+	material()
+	var r := PackedVector4Array()
+	var c := PackedFloat32Array()
+	for i in 4:
+		r.append(rects[i] if i < rects.size() else Vector4.ZERO)
+		c.append(cuts[i] if i < cuts.size() else 0.0)
+	for m: ShaderMaterial in [_building, _building_outline]:
+		m.set_shader_parameter("reveal_rects", r)
+		m.set_shader_parameter("reveal_cuts", c)
+		m.set_shader_parameter("reveal_count", mini(rects.size(), 4))
+
+
 static func instance(mesh: Mesh, building := false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh

@@ -23,10 +23,19 @@ const KINDS := {
 	"mining_rig": ["Mining rig", ["crypto", "Drain the wallet", 0.8, 0], ["overload", "Overclock", 0.4, 12]],
 	"printer": ["Printer", ["print", "Print ransom notes", 0.1, 3]],
 	"arcade": ["Arcade cabinet", ["free", "Free play", 0.0, 2]],
+	# Building systems (3c)
+	"fuse_box": ["Fuse box", ["cut_alarm", "Cut alarm + CCTV circuit", 0.2, 0], ["overload", "Overload every circuit", 0.6, 15]],
+	"alarm_panel": ["Alarm panel", ["disarm", "Disarm alarm", 0.1, 0], ["trigger", "Trigger false alarm", 0.6, 10]],
+	"cctv": ["CCTV recorder", ["wipe", "Wipe the footage", 0.0, 0], ["loop", "Loop the feed", 0.0, 0]],
+	"safe": ["Safe", ["crack", "Crack the safe", 0.8, 5]],
 }
+
+## Kinds that keep working without mains power (battery / own supply).
+const NO_POWER_NEEDED := ["fuse_box", "safe"]
 
 var kind := "pc"
 var used := {}       # action id -> true, for one-shot hacks
+var building: BuildingData
 
 
 func _ready() -> void:
@@ -39,15 +48,21 @@ func _ready() -> void:
 
 func hack_actions() -> Array:
 	var out := []
+	# Recording CCTV makes every hack in the building riskier.
+	var heat_scale := 1.5 if building and building.cctv_on and kind != "cctv" else 1.0
 	for i in range(1, KINDS[kind].size()):
 		var a: Array = KINDS[kind][i]
 		if not used.has(a[0]):
-			out.append(Hackable.action(a[0], a[1], a[2], a[3]))
+			out.append(Hackable.action(a[0], a[1], a[2] * heat_scale, a[3]))
 	return out
 
 
+func is_live() -> bool:
+	return building == null or kind in NO_POWER_NEEDED or building.appliances_live()
+
+
 func can_hack() -> bool:
-	return not hack_actions().is_empty()
+	return is_live() and not hack_actions().is_empty()
 
 
 func on_hack(id: String) -> String:
@@ -84,6 +99,8 @@ func on_hack(id: String) -> String:
 			_scare(8.0)
 			return "Fruit machine JACKPOT"
 		"overload", "crash":
+			if kind == "fuse_box":
+				return _fuse_overload()
 			used["overload"] = true
 			used["crash"] = true
 			Fx.sparks(self, Vector3.ZERO)
@@ -102,7 +119,56 @@ func on_hack(id: String) -> String:
 			return "Printer is spewing ransom notes"
 		"free":
 			return "Arcade on free play"
+		"cut_alarm":
+			used[id] = true
+			building.alarm_armed = false
+			building.cctv_on = false
+			return "Alarm and CCTV circuit cut"
+		"disarm":
+			used[id] = true
+			building.alarm_armed = false
+			return "Alarm disarmed"
+		"trigger":
+			used[id] = true
+			_level_alarm()
+			return "False alarm triggered"
+		"wipe":
+			used[id] = true
+			if session:
+				session.heat = maxf(0.0, session.heat - 1.0)
+				session.changed.emit()
+			return "Footage wiped: heat down"
+		"loop":
+			used[id] = true
+			building.cctv_on = false
+			return "CCTV looping old footage"
+		"crack":
+			if building.alarm_armed:
+				_level_alarm()
+				return "Safe tamper ALARM - cut the alarm first"
+			used[id] = true
+			_pay(session, randi_range(300, 800), "safe")
+			return "Safe cracked"
 	return "%s hacked" % name_text
+
+
+func _fuse_overload() -> String:
+	used["overload"] = true
+	used["cut_alarm"] = true
+	building.overloaded = true
+	building.alarm_armed = false
+	building.cctv_on = false
+	for dev in get_parent().get_children():
+		if dev != self and dev.has_method("is_live"):
+			Fx.sparks(dev, Vector3.ZERO)
+	_scare(12.0)
+	return "Every circuit overloaded: the building is dead"
+
+
+func _level_alarm() -> void:
+	var lvl := get_tree().get_first_node_in_group("level")
+	if lvl and building:
+		lvl.trigger_alarm(building)
 
 
 func _pay(session: Session, amount: int, why: String) -> void:

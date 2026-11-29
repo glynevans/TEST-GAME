@@ -112,7 +112,8 @@ const PROPS := {
 	"counter": {"parts": [[Vector3(3.0, 1.1, 0.7), Vector3(0, 0.55, 0), "white", T.RENDER, 0.0],
 		[Vector3(3.0, 0.9, 0.05), Vector3(0, 1.55, -0.3), "glass", 0, 0.0]]},
 	"safe": {"parts": [[Vector3(1.0, 1.2, 0.8), Vector3(0, 0.6, 0), "metal", 0, 0.0],
-		[Vector3(0.3, 0.3, 0.04), Vector3(0, 0.7, -0.41), "dark", 0, 0.0]]},
+		[Vector3(0.3, 0.3, 0.04), Vector3(0, 0.7, -0.41), "dark", 0, 0.0]],
+		"device": ["safe", Vector3(0, 0.8, 0)]},
 	"server": {"parts": [[Vector3(0.7, 2.0, 0.8), Vector3(0, 1.0, 0), "dark", 0, 0.0],
 		[Vector3(0.6, 1.6, 0.04), Vector3(0, 1.0, -0.41), "screen", T.SHUTTER, 0.6]],
 		"device": ["server", Vector3(0, 1.4, 0)]},
@@ -136,19 +137,28 @@ const PROPS := {
 		[Vector3(1.0, 1.5, 0.8), Vector3(0, 0.75, 0.4), "wood", T.FLOORBOARDS, 0.0]]},
 	"speaker": {"parts": [[Vector3(0.5, 0.4, 0.4), Vector3(0, 0.2, 0), "dark", 0, 0.0]],
 		"device": ["speaker", Vector3(0, 0.4, 0)]},
+	"fuse_box": {"parts": [[Vector3(0.6, 0.8, 0.2), Vector3(0, 1.6, 0.3), "metal", T.CORRUGATED, 0.0],
+		[Vector3(0.12, 0.12, 0.03), Vector3(0.15, 1.8, 0.19), "warm", 0, 1.0]],
+		"device": ["fuse_box", Vector3(0, 1.6, 0.2)]},
+	"alarm_panel": {"parts": [[Vector3(0.35, 0.45, 0.08), Vector3(0, 1.5, 0.36), "white", 0, 0.0],
+		[Vector3(0.22, 0.12, 0.02), Vector3(0, 1.6, 0.31), "screen", 0, 0.8]],
+		"device": ["alarm_panel", Vector3(0, 1.5, 0.3)]},
+	"cctv": {"parts": [[Vector3(0.5, 0.15, 0.4), Vector3(0, 1.2, 0.1), "dark", 0, 0.0],
+		[Vector3(0.06, 0.06, 0.02), Vector3(0.18, 1.22, -0.11), "heat", 0, 1.0]],
+		"device": ["cctv", Vector3(0, 1.3, 0)]},
 }
 
 ## What goes in each kind of room: wall props, then centre props.
 const ROOMS := {
 	"front_room": {"floor": T.FLOORBOARDS, "wall": ["sofa", "tv", "bookshelf", "plant", "router"], "centre": ["rug", "coffee_table"]},
 	"kitchen": {"floor": T.CHECKER, "wall": ["kitchen", "fridge", "speaker"], "centre": ["dining"]},
-	"hall": {"floor": T.FLOORBOARDS, "wall": ["stairs"], "centre": []},
+	"hall": {"floor": T.FLOORBOARDS, "wall": ["stairs", "fuse_box", "alarm_panel"], "centre": []},
 	"bedroom": {"floor": T.CARPET, "wall": ["bed", "wardrobe", "desk_pc"], "centre": []},
 	"bathroom": {"floor": T.WALL_TILES, "wall": ["bath", "toilet"], "centre": []},
 	"living": {"floor": T.FLOORBOARDS, "wall": ["sofa", "tv", "plant", "router"], "centre": ["rug"]},
-	"store": {"floor": T.CONCRETE, "wall": ["boxes", "shelf", "boxes"], "centre": []},
-	"back_kitchen": {"floor": T.WALL_TILES, "wall": ["kitchen", "fridge", "boxes"], "centre": []},
-	"back_office": {"floor": T.CARPET, "wall": ["desk_pc", "safe", "server", "router"], "centre": []},
+	"store": {"floor": T.CONCRETE, "wall": ["fuse_box", "boxes", "alarm_panel", "cctv", "shelf"], "centre": []},
+	"back_kitchen": {"floor": T.WALL_TILES, "wall": ["fuse_box", "kitchen", "alarm_panel", "fridge", "cctv"], "centre": []},
+	"back_office": {"floor": T.CARPET, "wall": ["fuse_box", "safe", "alarm_panel", "server", "cctv", "desk_pc"], "centre": []},
 	"office": {"floor": T.CARPET, "wall": ["printer", "server", "router", "plant"], "centre": ["office_desk", "office_desk", "office_desk", "office_desk"]},
 	"function_room": {"floor": T.FLOORBOARDS, "wall": ["bar", "speaker"], "centre": ["cafe_table", "cafe_table", "cafe_table"]},
 	"rehearsal": {"floor": T.CARPET, "wall": ["amp", "amp", "guitar_wall", "boxes"], "centre": ["drums"]},
@@ -193,7 +203,7 @@ const PALETTES := {
 
 const COLOURS := {
 	"white": Color("eeeae4"), "metal": Color("9aa3ad"), "dark": Color("2d2a3e"),
-	"screen": Color("7ff3ff"), "warm": Color("ffb35c"), "leaf": Color("4caf50"),
+	"screen": Color("7ff3ff"), "warm": Color("ffb35c"), "leaf": Color("4caf50"), "heat": Color("ff3355"),
 	"glass": Color("bfe9ff"), "records": Color("1a1024"), "stock": Color("ff5d8f"),
 	"stock2": Color("4cc9f0"), "person": Color("7ff3ff"),
 }
@@ -229,6 +239,8 @@ static func build(b: BuildingData, floor_i: int) -> Node3D:
 			_apply_variant(b, walls, centre)
 		_place_wall_props(root, mesh, b, walls, r, y0, pal, rng, placed)
 		_place_centre_props(root, mesh, b, centre, r, y0, pal, rng, placed)
+	root.set_meta("building", b.index)
+	root.set_meta("floor", floor_i)
 
 	# Partition walls between rooms.
 	for wall: Array in _partitions(b, floor_i, hw, z0, z1):
@@ -367,8 +379,14 @@ static func _place_wall_props(root: Node3D, mesh: StyleKit.Builder, b: BuildingD
 		slots.append(Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(r.position.x + 0.5, y0, z)))
 		slots.append(Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(r.end.x - 0.5, y0, z)))
 		z -= 2.3
+	# Last resort: backs against the room's front wall (a partition, or the
+	# shopfront), so wall-mounted kit like fuse boxes always finds a spot.
+	x = r.position.x + 1.0
+	while x < r.end.x - 0.6:
+		slots.append(Transform3D(Basis(Vector3.UP, PI), Vector3(x, y0, r.position.y + 0.4)))
+		x += 1.6
 	for i in mini(names.size(), slots.size()):
-		_place(root, mesh, names[i], slots[i], pal, placed)
+		_place(root, mesh, b, names[i], slots[i], pal, placed)
 
 
 static func _place_centre_props(root: Node3D, mesh: StyleKit.Builder, b: BuildingData, names: Array,
@@ -381,10 +399,10 @@ static func _place_centre_props(root: Node3D, mesh: StyleKit.Builder, b: Buildin
 		var fx := (i + 0.5) / n
 		var p := Vector3(lerpf(inner.position.x, inner.end.x, fx), y0,
 			inner.get_center().y + rng.randf_range(-inner.size.y * 0.3, inner.size.y * 0.3))
-		_place(root, mesh, names[i], Transform3D(Basis(Vector3.UP, rng.randf_range(-0.3, 0.3)), p), pal, placed)
+		_place(root, mesh, b, names[i], Transform3D(Basis(Vector3.UP, rng.randf_range(-0.3, 0.3)), p), pal, placed)
 
 
-static func _place(root: Node3D, mesh: StyleKit.Builder, name: String, at: Transform3D,
+static func _place(root: Node3D, mesh: StyleKit.Builder, b: BuildingData, name: String, at: Transform3D,
 		pal: Dictionary, placed: Array[String]) -> void:
 	var prop: Dictionary = PROPS[name]
 	for part: Array in prop.parts:
@@ -393,5 +411,6 @@ static func _place(root: Node3D, mesh: StyleKit.Builder, name: String, at: Trans
 	if prop.has("device"):
 		var dev: Node3D = ApplianceScript.new()
 		dev.kind = prop.device[0]
+		dev.building = b
 		dev.transform = at * Transform3D(Basis(), prop.device[1])
 		root.add_child(dev)

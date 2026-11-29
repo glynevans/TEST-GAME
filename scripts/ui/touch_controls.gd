@@ -50,7 +50,13 @@ func _buttons() -> Dictionary:
 		"rot_r": [Vector2(s.x - 140, 80), 42.0],
 		"scan": [Vector2(s.x - 360, 80), 42.0],
 	}
+	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
+		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
 	var sc: Scanner = _world.scanner if _world else null
+	var inside_now: bool = _world != null and _world.inside != null and _world.inside.inside != null
+	if inside_now:
+		buttons["floor_up"] = [Vector2(s.x - 120, s.y - 450), 40.0]
+		buttons["floor_down"] = [Vector2(s.x - 220, s.y - 450), 40.0]
 	if sc and sc.is_open:
 		if sc.next_upgrade_cost() > 0:
 			buttons["upgrade"] = [Vector2(s.x - 470, 80), 42.0]
@@ -179,9 +185,11 @@ func _fire(id: String) -> void:
 		"upgrade":
 			_world.scanner.try_upgrade()
 		"floor_up":
-			_world.scanner.change_floor(1)
+			_world.inside.change_floor(1)
 		"floor_down":
-			_world.scanner.change_floor(-1)
+			_world.inside.change_floor(-1)
+		"use":
+			_world.inside.try_use()
 
 
 func _process(_delta: float) -> void:
@@ -235,6 +243,8 @@ func _on_draw() -> void:
 				text = "UP"
 			"floor_down":
 				text = "DN"
+			"use":
+				text = "IN" if _world.inside.inside == null else "OUT"
 		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)

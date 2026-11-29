@@ -9,6 +9,7 @@ var _session: Session
 var _stats: Label
 var _heat: Label
 var _scan: Label
+var _use: Label
 var _log: Label
 var _entries: Array = []   # [text, time_left]
 
@@ -18,7 +19,7 @@ func _ready() -> void:
 		var help := _make_label(
 			"WASD move   Shift sprint\n"
 			+ "F hack   G alt hack   Tab next target\n"
-			+ "X scanner   U upgrade scanner   PgUp/PgDn floor\n"
+			+ "X scanner   U upgrade scanner   PgUp/PgDn floor   C go in / out\n"
 			+ "Q / E rotate   Right-drag orbit   Wheel zoom", 17)
 		help.position = Vector2(20, 16)
 
@@ -30,6 +31,16 @@ func _ready() -> void:
 	_scan = _make_label("", 22)
 	_anchor_top_right(_scan, 96)
 	_scan.add_theme_color_override("font_color", StyleKit.color("hack"))
+	_use = _make_label("", 26)
+	_use.anchor_left = 0.5
+	_use.anchor_right = 0.5
+	_use.anchor_top = 1.0
+	_use.anchor_bottom = 1.0
+	_use.offset_left = -300
+	_use.offset_right = 300
+	_use.offset_top = -70
+	_use.offset_bottom = -30
+	_use.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 	_log = _make_label("", 20)
 	_log.anchor_top = 1.0
@@ -134,6 +145,10 @@ func _redraw_log() -> void:
 func _process(delta: float) -> void:
 	if _scan:
 		_refresh_scan()
+	if _use and _world and _world.inside:
+		var prompt: String = _world.inside.use_prompt()
+		var key := "" if Controls.is_touch_device() else "[C] "
+		_use.text = "" if prompt == "" else key + prompt
 	if _entries.is_empty():
 		return
 	for e in _entries:

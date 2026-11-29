@@ -31,6 +31,8 @@ func _run() -> void:
 	_test_buildings()
 	_test_interior_contents()
 	await _test_scanner()
+	await _test_doors_and_inside()
+	await _test_building_systems()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -358,6 +360,147 @@ func _test_scanner() -> void:
 	await _frames(3)
 	_check(sc.visible_interiors().is_empty() and mat.get_shader_parameter("scan_active") == false,
 		"closing the scanner hides every interior")
+
+
+# --- Stage 3c: doors, windows, going inside, building systems ------------------
+
+func _entrance_of(b: BuildingData) -> Node3D:
+	for e in get_nodes_in_group("entrances"):
+		if e.building == b:
+			return e
+	return null
+
+
+func _first(use_filter: Callable) -> BuildingData:
+	for b: BuildingData in world.buildings:
+		if use_filter.call(b):
+			return b
+	return null
+
+
+func _test_doors_and_inside() -> void:
+	var ic: InsideController = world.inside
+	var sc: Scanner = world.scanner
+	_check(get_nodes_in_group("entrances").size() == world.buildings.size(), "every building has a hackable way in")
+
+	var house := _first(func(b): return b.use == "house")
+	var door := _entrance_of(house)
+	house.alarm_armed = true
+	_go_near(door.global_position + door.global_basis * Vector3(0, 0, -1.5))
+	await _frames(3)
+	_check(house.locked and ic.use_prompt() == "Locked" and not ic.try_use(), "locked house: can't go in")
+	door.on_hack("unlock")
+	_check(ic.use_prompt() == "Go inside", "unlocking the smart lock lets you in")
+	var heat := session.heat
+	_check(ic.try_use() and ic.inside == house, "C goes inside")
+	await _frames(10)
+	_check(session.heat > heat, "going in with the alarm armed sets it off")
+	var local: Vector3 = house.lot.affine_inverse() * player.global_position
+	_check(absf(local.x) < house.width * 0.5 and absf(local.z) < house.depth * 0.5, "player is inside the footprint (local %s, w %.1f d %.1f)" % [local, house.width, house.depth])
+	var exterior_off: bool = house.body.get_child(0).disabled
+	_check(exterior_off, "the building's solid collider is off while inside")
+	var here := sc.interior_for(house, 0)
+	_check(here != null and here.visible and not sc.is_open, "you see the rooms you're in without the scanner")
+	_check(here.get_node("People").visible, "you can see the people in there with you")
+	var reveal_count = StyleKit.material(true).get_shader_parameter("reveal_count")
+	_check(reveal_count == 1, "only that building is cut open")
+	_check(sc.wire_count() > 0, "its wiring shows while you're inside")
+
+	ic.change_floor(1)
+	await _frames(10)
+	_check(ic.floor_index == 1 and absf(player.global_position.y - BuildingData.floor_base(1)) < 1.0,
+		"PgUp takes you upstairs (y %.1f)" % player.global_position.y)
+	var upstairs := sc.interior_for(house, 1)
+	_check(upstairs != null and upstairs.visible, "upstairs rooms appear")
+	ic.change_floor(-1)
+	await _frames(3)
+	ic.try_use()
+	await _frames(10)
+	local = house.lot.affine_inverse() * player.global_position
+	_check(ic.inside == null and local.z < -house.depth * 0.5, "C again: back out on the street")
+	_check(not house.body.get_child(0).disabled, "the building is solid again")
+	_check(sc.visible_interiors().is_empty(), "rooms hidden again once you're out")
+
+	var shop := _first(func(b): return b.shuttered)
+	if shop:
+		var front := _entrance_of(shop)
+		_go_near(front.global_position + front.global_basis * Vector3(0, 0, -1.5))
+		await _frames(3)
+		_check(not ic.try_use(), "shutter down: can't get into the shop")
+		front.on_hack("shutter_up")
+		_check(shop.can_enter(), "rolling the shutter up opens the shop")
+	else:
+		print("  info no shuttered shop on this seed; skipped shutter check")
+
+	var bank := _first(func(b): return b.use == "bank" or (b.use == "house" and b != house))
+	bank.locked = true
+	var win_node: Node3D = null
+	for n in world.find_children("*", "Node3D", true, false):
+		if n.get_script() and n.get_script().resource_path.ends_with("smart_window.gd") and n.building == bank:
+			win_node = n
+	_check(win_node != null, "buildings have hackable smart windows")
+	win_node.on_hack("latch")
+	_check(bank.can_enter(), "popping a window latch gets you in even when the door's locked")
+	win_node.on_hack("glass")
+	await _frames(15)
+	var seen := sc.interior_for(bank, 0)
+	_check(seen != null and seen.visible and not sc.is_open, "clearing the smart glass shows the room, no scanner needed")
+
+
+func _devices_in(node: Node3D, kind: String) -> Array:
+	return node.get_children().filter(func(c): return c.get("kind") == kind)
+
+
+func _test_building_systems() -> void:
+	var sc: Scanner = world.scanner
+	var b := _first(func(x): return x.use == "bank")
+	if b == null:
+		b = _first(func(x): return x.use in ["records", "guitars", "vintage"])
+	b.alarm_armed = true
+	b.cctv_on = true
+	b.overloaded = false
+	var node := InteriorBuilder.build(b, 0)
+	world.add_child(node)
+	var fuse: Array = _devices_in(node, "fuse_box")
+	var cctv: Array = _devices_in(node, "cctv")
+	_check(not fuse.is_empty() and not cctv.is_empty(), "back rooms have a fuse box and CCTV")
+
+	var pc_like := node.get_children().filter(func(c): return c.has_method("is_live") and c.kind not in ["fuse_box", "safe", "cctv", "alarm_panel"])
+	if not pc_like.is_empty():
+		var base_heat: float = Hackable.action("x", "x", 1.0).heat
+		var scaled: float = pc_like[0].hack_actions()[0].heat
+		var raw: float = pc_like[0].KINDS[pc_like[0].kind][1][2]
+		_check(raw == 0.0 or scaled > raw, "recording CCTV makes hacks cost more heat")
+
+	var safes: Array = _devices_in(node, "safe")
+	if not safes.is_empty():
+		var m := session.money
+		var h := session.heat
+		safes[0].on_hack("crack")
+		_check(session.money == m and session.heat > h, "cracking a safe with the alarm on sets it off")
+	fuse[0].on_hack("cut_alarm")
+	_check(not b.alarm_armed and not b.cctv_on, "fuse box: cut the alarm and CCTV circuit")
+	if not safes.is_empty():
+		var m2 := session.money
+		safes[0].on_hack("crack")
+		_check(session.money >= m2 + 300, "with the alarm cut the safe pays out")
+
+	session.heat = 3.0
+	var fresh_cctv := InteriorBuilder.build(b, 0)
+	world.add_child(fresh_cctv)
+	_devices_in(fresh_cctv, "cctv")[0].on_hack("wipe")
+	_check(session.heat <= 2.01, "wiping CCTV footage lowers heat")
+	fresh_cctv.queue_free()
+
+	fuse[0].on_hack("overload")
+	_check(b.overloaded and pc_like.all(func(d): return not d.can_hack()), "overloading the fuse box kills every appliance")
+	b.overloaded = false
+	world.blackout(5.0)
+	_check(not b.powered and (pc_like.is_empty() or not pc_like[0].can_hack()), "a street blackout kills appliances inside")
+	world._blackout_left = 0.01
+	await _frames(3)
+	_check(b.powered, "power back after the blackout")
+	node.queue_free()
 
 
 func _test_draw_budget() -> void:

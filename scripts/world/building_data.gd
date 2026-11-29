@@ -47,6 +47,25 @@ var occupants := 0                  # people inside (seen at scan level 3)
 var doors: Array[Transform3D] = []  # local to the lot
 var windows: Array[Transform3D] = []
 
+# --- runtime state (Stage 3c) ---------------------------------------------
+var index := -1                     # position in the level's building list
+var body: StaticBody3D              # the exterior collider (off while inside)
+var locked := true                  # front door / shop doors
+var shuttered := false              # shop roller shutter down
+var window_open := false            # a window latch has been hacked open
+var alarm_armed := true             # entering while armed sets it off
+var cctv_on := true                 # recording: hacks inside cost more heat
+var powered := true                 # street supply (junction box blackout)
+var overloaded := false             # fuse box blown: appliances dead
+
+
+func appliances_live() -> bool:
+	return powered and not overloaded
+
+
+func can_enter() -> bool:
+	return window_open or (not locked and not shuttered)
+
 
 func front_z() -> float:
 	return -depth * 0.5
@@ -106,6 +125,10 @@ static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float) -> Bu
 	b.height = h
 	b.floors = floors_for_height(h)
 	b.occupants = b.seed % 5
+	# Shops trade with the door open; homes and banks lock up; only some
+	# places bother with an alarm.
+	b.locked = b.use in ["house", "bank"]
+	b.alarm_armed = b.use in ["bank", "records", "guitars"] or b.seed % 3 == 0
 	var vkey := b.use if VARIANTS.has(b.use) else b.upper_use()
 	if VARIANTS.has(vkey):
 		b.variant = VARIANTS[vkey][b.seed % VARIANTS[vkey].size()]

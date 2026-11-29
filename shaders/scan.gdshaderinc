@@ -11,9 +11,24 @@ uniform float cut_height = 4.0;
 
 const vec3 SCAN_CYAN = vec3(0.35, 0.95, 1.0);
 
+// Single buildings shown open regardless of the scanner: one you're inside,
+// or one whose smart glass you cleared. Rect = world (min x, min z, max x, max z).
+uniform vec4 reveal_rects[4];
+uniform float reveal_cuts[4];
+uniform int reveal_count = 0;
+
 // 0 = draw normally, 1 = ghost, 2 = cut away
 float scan_mode(vec3 p) {
-	if (!is_building || !scan_active) {
+	if (!is_building) {
+		return 0.0;
+	}
+	for (int i = 0; i < reveal_count; i++) {
+		vec4 r = reveal_rects[i];
+		if (p.x > r.x && p.x < r.z && p.z > r.y && p.z < r.w) {
+			return p.y > reveal_cuts[i] ? 2.0 : 1.0;
+		}
+	}
+	if (!scan_active) {
 		return 0.0;
 	}
 	if (length(p.xz - scan_center.xz) > scan_radius) {

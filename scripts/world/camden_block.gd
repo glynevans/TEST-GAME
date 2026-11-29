@@ -18,6 +18,8 @@ const AtmScript := preload("res://scripts/devices/cash_machine.gd")
 const HydrantScript := preload("res://scripts/devices/hydrant.gd")
 const ReaderScript := preload("res://scripts/devices/card_reader.gd")
 const PedScript := preload("res://scripts/npc/pedestrian.gd")
+const EntranceScript := preload("res://scripts/devices/entrance.gd")
+const WindowScript := preload("res://scripts/devices/smart_window.gd")
 
 ## Loop centreline: a rounded rectangle, half-size A x B, corner radius R.
 const A := 58.0
@@ -45,6 +47,8 @@ var camera_rig: IsoCameraRig
 var hud: CanvasLayer
 var touch: CanvasLayer
 var scanner: Scanner
+var inside: InsideController
+var _alarms := {}     # building index -> [Label3D, seconds left]
 var lights: Array[Node3D] = []
 ## Every building on the block, in build order (see BuildingData).
 var buildings: Array[BuildingData] = []
@@ -60,6 +64,7 @@ var _props := StyleKit.Builder.new()            # poles, trees, stalls
 
 
 func _enter_tree() -> void:
+	add_to_group("level")
 	Controls.ensure_actions()
 
 
@@ -96,6 +101,10 @@ func _ready() -> void:
 	scanner.world = self
 	scanner.session = session
 	add_child(scanner)
+	inside = InsideController.new()
+	inside.name = "Inside"
+	inside.world = self
+	add_child(inside)
 	hud = HudScript.new()
 	hud.name = "HUD"
 	add_child(hud)
@@ -213,6 +222,8 @@ func blackout(seconds: float) -> void:
 func _set_power(on: bool) -> void:
 	for mi in _lit_meshes:
 		mi.visible = on
+	for b in buildings:
+		b.powered = on
 	for lamp in get_tree().get_nodes_in_group("street_lamps"):
 		lamp.set_power(on)
 	var tw := create_tween().set_parallel()
@@ -220,7 +231,31 @@ func _set_power(on: bool) -> void:
 	tw.tween_property(_sun, "light_energy", 1.7 if on else 0.7, 0.6)
 
 
+## A building's burglar alarm goes off: heat, chaos, people scatter.
+func trigger_alarm(b: BuildingData) -> void:
+	session.add_heat(1.5)
+	session.add_chaos(10)
+	session.say("ALARM at %s!" % (b.sign_text if b.sign_text != "" else "a house"))
+	var at := b.lot * Vector3(0, b.height + 1.0, b.front_z())
+	for ped in get_tree().get_nodes_in_group("pedestrians"):
+		ped.panic_from(at, 20.0)
+	if not _alarms.has(b.index):
+		var label := Fx.alert_label("ALARM", StyleKit.color("heat"))
+		label.font_size = 48
+		label.position = at
+		add_child(label)
+		_alarms[b.index] = [label, 0.0]
+	_alarms[b.index][1] = 8.0
+
+
 func _process(delta: float) -> void:
+	for idx: int in _alarms.keys():
+		var entry: Array = _alarms[idx]
+		entry[1] -= delta
+		entry[0].visible = entry[1] > 0.0 and fmod(entry[1], 0.5) < 0.3
+		if entry[1] <= 0.0:
+			entry[0].queue_free()
+			_alarms.erase(idx)
 	if _blackout_left > 0.0:
 		_blackout_left -= delta
 		if _blackout_left <= 0.0:
@@ -423,6 +458,7 @@ func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, le
 			data.floors = BuildingData.floors_for_height(data.height)
 		var centre := start + dir * (x + w * 0.5) + out * (depth * 0.5)
 		data.lot = Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre)
+		data.index = buildings.size()
 		buildings.append(data)
 		_build_building(row, solid, lit, data)
 		x += w
@@ -441,7 +477,7 @@ func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder
 	var facade := _facade_colour(b)
 	var body := lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0))
 	solid.box(body, Vector3(w - 0.15, h, d), facade, 0.0, true, b.facade_tile())
-	StyleKit.collider(row, body, Vector3(w - 0.15, h, d))
+	b.body = StyleKit.collider(row, body, Vector3(w - 0.15, h, d))
 	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3),
 		facade.darkened(0.35), 0.0, true, StyleKit.Tile.CONCRETE)
 	if rng.randf() < 0.4:
@@ -467,6 +503,18 @@ func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder
 			b.windows.append(Transform3D(Basis(), Vector3(wx, floor_y, fz)))
 		floor_y += 3.2
 
+	# Hackable way in, and hackable windows.
+	var entrance: Node3D = EntranceScript.new()
+	entrance.building = b
+	entrance.world = self
+	entrance.transform = lot * b.doors[0]
+	row.add_child(entrance)
+	var win: Node3D = WindowScript.new()
+	win.building = b
+	win.world = self
+	win.transform = lot * Transform3D(Basis(), Vector3(0, 5.6 if b.floors > 1 else 1.7, fz - 0.3))
+	row.add_child(win)
+
 	# Fly-posters on some ground floors.
 	if rng.randf() < 0.35:
 		var px := (w * 0.5 - 0.55) * (1.0 if rng.randf() < 0.5 else -1.0)
@@ -488,9 +536,6 @@ func _build_house_front(solid: StyleKit.Builder, lit: StyleKit.Builder, b: Build
 	var lot := b.lot
 	var fz := b.front_z()
 	var door_x := (b.width * 0.5 - 1.3) * (1.0 if b.seed % 2 == 0 else -1.0)
-	var door_cols := [Color("1a1024"), Color("ee4266"), Color("0ead69"), Color("4cc9f0"), Color("ffd23f")]
-	solid.box(lot * Transform3D(Basis(), Vector3(door_x, 1.25, fz - 0.06)), Vector3(1.2, 2.3, 0.12),
-		door_cols[b.seed % 5], 0.0, true, StyleKit.Tile.FRONT_DOOR)
 	solid.box(lot * Transform3D(Basis(), Vector3(door_x, 0.12, fz - 0.5)), Vector3(1.6, 0.24, 0.9),
 		Color("cfc6bd"), 0.0, true, StyleKit.Tile.CONCRETE)
 	b.doors.append(Transform3D(Basis(), Vector3(door_x, 0, fz)))
@@ -528,13 +573,9 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 
 	var glass_size := Vector3(w - 1.6, 2.1, 0.12)
 	solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.02)), Vector3(w - 1.6, 2.1, 0.08), StyleKit.color("window_dark"))
-	if rng.randf() < 0.2 and b.use != "bank":
-		# Closed: roller shutter down, often tagged.
-		var tagged := rng.randf() < 0.6
-		var tile: int = (StyleKit.Tile.GRAFFITI_A + rng.randi() % 3) if tagged else StyleKit.Tile.SHUTTER
-		solid.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.1)), glass_size,
-			Color.WHITE if tagged else Color("a9adb8"), 0.0, true, tile)
-	else:
+	# Some shops are closed: their Entrance node draws the roller shutter.
+	b.shuttered = rng.randf() < 0.2 and b.use != "bank"
+	if not b.shuttered:
 		lit.box(lot * Transform3D(Basis(), Vector3(0, 1.4, fz - 0.05)), glass_size,
 			StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SHOPFRONT)
 	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))

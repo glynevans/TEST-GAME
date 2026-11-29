@@ -3,9 +3,11 @@ extends Node3D
 ## The scanner app. X (or the SCAN button) opens it.
 ##   Level 1  hackable devices marked through walls, building info labels
 ##   Level 2  + ground-floor interiors of nearby buildings (walls ghost out)
-##   Level 3  + upper floors (PageUp/PageDown or ▲▼) and the people inside
-## Interiors are generated only while scanning, a few per frame, capped so
-## a phone never has more than a handful in memory.
+##   Level 3  + upper floors (PageUp/PageDown or UP/DN), people inside, and
+##            each building's internal wiring
+## It also shows single buildings opened up without scanning ("reveals"):
+## the one you're inside, or one whose smart glass you've cleared.
+## Interiors are generated only when needed, one per frame, and capped.
 
 signal opened_changed(is_open: bool)
 
@@ -20,6 +22,11 @@ var session: Session
 var is_open := false
 var floor_index := 0
 
+## Building you're inside (set by the level) and which floor you're on.
+var inside: BuildingData
+var inside_floor := 0
+
+var _reveals := {}           # building index -> seconds left
 var _interiors := {}         # "building_index:floor" -> Node3D
 var _queue: Array = []       # keys waiting to be built
 var _closed_for := 0.0
@@ -28,6 +35,8 @@ var _pulse: MeshInstance3D
 var _pulse_t := 1.0
 var _markers: Array[MeshInstance3D] = []
 var _labels: Array[Label3D] = []
+var _wires: MeshInstance3D
+var _wire_mesh: ImmediateMesh
 
 
 func _ready() -> void:
@@ -56,6 +65,17 @@ func _ready() -> void:
 		l.visible = false
 		add_child(l)
 		_labels.append(l)
+	_wire_mesh = ImmediateMesh.new()
+	_wires = MeshInstance3D.new()
+	_wires.mesh = _wire_mesh
+	_wires.top_level = true
+	_wires.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var wire_mat := StandardMaterial3D.new()
+	wire_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wire_mat.vertex_color_use_as_albedo = true
+	wire_mat.no_depth_test = true
+	_wires.material_override = wire_mat
+	add_child(_wires)
 
 
 func level() -> int:
@@ -83,10 +103,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		toggle()
 	elif event.is_action_pressed("scan_upgrade"):
 		try_upgrade()
-	elif event.is_action_pressed("floor_up"):
-		change_floor(1)
-	elif event.is_action_pressed("floor_down"):
-		change_floor(-1)
 
 
 func toggle() -> void:
@@ -103,9 +119,8 @@ func set_open(value: bool) -> void:
 		_pulse_t = 0.0
 	else:
 		floor_index = 0
-	for key: String in _interiors:
-		_interiors[key].visible = false
 	_hide_overlays()
+	_refresh()
 	_apply_shader()
 	opened_changed.emit(is_open)
 
@@ -132,9 +147,58 @@ func change_floor(delta: int) -> void:
 	_apply_shader()
 
 
+## Open one building up for `seconds` without the scanner (smart glass).
+func reveal(b: BuildingData, seconds: float) -> void:
+	_reveals[b.index] = seconds
+	_refresh_left = 0.0
+
+
+func is_revealed(b: BuildingData) -> bool:
+	return _reveals.has(b.index) or inside == b
+
+
+## Called by the level when you go in, change floor, or leave (b = null).
+func set_inside(b: BuildingData, floor_i := 0) -> void:
+	inside = b
+	inside_floor = floor_i
+	_refresh_left = 0.0
+	_refresh()
+	if b:
+		# Build the floor you're standing on straight away.
+		var key := "%d:%d" % [b.index, floor_i]
+		if not _interiors.has(key):
+			_build_interior(key)
+		_interiors[key].visible = true
+
+
 func _apply_shader() -> void:
-	var centre := _player_pos()
-	StyleKit.update_scan(is_open and level() >= 2, centre, radius(), cut_height())
+	StyleKit.update_scan(is_open and level() >= 2, _player_pos(), radius(), cut_height())
+	var rects: Array[Vector4] = []
+	var cuts: Array[float] = []
+	if inside:
+		rects.append(_footprint(inside))
+		cuts.append(BuildingData.floor_top(inside_floor) - 0.25)
+	for idx: int in _reveals:
+		if rects.size() >= 4:
+			break
+		var b: BuildingData = world.buildings[idx]
+		if b == inside:
+			continue
+		rects.append(_footprint(b))
+		cuts.append(BuildingData.floor_top(0) - 0.25)
+	StyleKit.update_reveals(rects, cuts)
+
+
+## World-space rectangle covering a building (walls, cap and outline).
+func _footprint(b: BuildingData) -> Vector4:
+	var lo := Vector3(INF, 0, INF)
+	var hi := Vector3(-INF, 0, -INF)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var p: Vector3 = b.lot * Vector3(sx * (b.width * 0.5 + 0.12), 0, sz * (b.depth * 0.5 + 0.25))
+			lo = Vector3(minf(lo.x, p.x), 0, minf(lo.z, p.z))
+			hi = Vector3(maxf(hi.x, p.x), 0, maxf(hi.z, p.z))
+	return Vector4(lo.x, lo.z, hi.x, hi.z)
 
 
 func _player_pos() -> Vector3:
@@ -145,7 +209,16 @@ func _player_pos() -> Vector3:
 
 func _process(delta: float) -> void:
 	_update_pulse(delta)
-	if not is_open:
+	var expired := []
+	for idx: int in _reveals:
+		_reveals[idx] -= delta
+		if _reveals[idx] <= 0.0:
+			expired.append(idx)
+	for idx in expired:
+		_reveals.erase(idx)
+		_refresh_left = 0.0
+
+	if not is_open and _reveals.is_empty() and inside == null:
 		# Free interiors a while after closing, to give memory back.
 		_closed_for += delta
 		if _closed_for > 10.0 and not _interiors.is_empty():
@@ -153,7 +226,10 @@ func _process(delta: float) -> void:
 				_interiors[key].queue_free()
 			_interiors.clear()
 			_queue.clear()
+		_wire_mesh.clear_surfaces()
+		StyleKit.update_reveals([], [])
 		return
+	_closed_for = 0.0
 	_apply_shader()
 	_refresh_left -= delta
 	if _refresh_left <= 0.0:
@@ -164,6 +240,7 @@ func _process(delta: float) -> void:
 		var key: String = _queue.pop_front()
 		if not _interiors.has(key):
 			_build_interior(key)
+	_draw_wiring()
 
 
 func _nearby_buildings() -> Array:
@@ -178,30 +255,50 @@ func _nearby_buildings() -> Array:
 	return near
 
 
-func _refresh() -> void:
-	var near := _nearby_buildings()
+## Which interiors should be on screen right now.
+func _wanted() -> Dictionary:
 	var wanted := {}
-	if level() >= 2:
-		for entry in near.slice(0, MAX_INTERIORS):
+	if inside:
+		wanted["%d:%d" % [inside.index, inside_floor]] = true
+	for idx: int in _reveals:
+		wanted["%d:0" % idx] = true
+	if is_open and level() >= 2:
+		for entry in _nearby_buildings().slice(0, MAX_INTERIORS):
 			var b: BuildingData = world.buildings[entry[1]]
-			if floor_index >= b.floors:
-				continue
-			var key := "%d:%d" % [entry[1], floor_index]
-			wanted[key] = true
-			if not _interiors.has(key) and not _queue.has(key):
-				_queue.append(key)
+			if floor_index < b.floors and b != inside:
+				wanted["%d:%d" % [entry[1], floor_index]] = true
+	return wanted
+
+
+func _refresh() -> void:
+	if world == null:
+		return
+	var wanted := _wanted()
+	for key: String in wanted:
+		if not _interiors.has(key) and not _queue.has(key):
+			_queue.append(key)
 	for key: String in _interiors.keys():
 		var node: Node3D = _interiors[key]
 		node.visible = wanted.has(key)
-		var people := node.get_node_or_null("People")
-		if people:
-			people.visible = level() >= 3
-		# Keep the cache small: drop interiors we no longer need.
-		if not wanted.has(key) and _interiors.size() > MAX_INTERIORS:
+		_show_people(node)
+		if not wanted.has(key) and _interiors.size() > MAX_INTERIORS + 2:
 			node.queue_free()
 			_interiors.erase(key)
-	_update_info(near)
-	_update_markers()
+	if is_open:
+		var near := _nearby_buildings()
+		_update_info(near)
+		_update_markers()
+	else:
+		_hide_overlays()
+
+
+func _show_people(node: Node3D) -> void:
+	var people := node.get_node_or_null("People")
+	if people == null:
+		return
+	var b: BuildingData = world.buildings[node.get_meta("building")]
+	# You can see people when you're in the room with them, or with L3.
+	people.visible = (is_open and level() >= 3) or inside == b
 
 
 func _build_interior(key: String) -> void:
@@ -209,16 +306,67 @@ func _build_interior(key: String) -> void:
 	var b: BuildingData = world.buildings[int(parts[0])]
 	var node := InteriorBuilder.build(b, int(parts[1]))
 	world.add_child(node)
-	var people := node.get_node_or_null("People")
-	if people:
-		people.visible = level() >= 3
 	_interiors[key] = node
+	_show_people(node)
 
 
 ## Interiors currently shown (for tests and the HUD).
 func visible_interiors() -> Array:
 	return _interiors.values().filter(func(n): return n.visible)
 
+
+func interior_for(b: BuildingData, floor_i: int) -> Node3D:
+	return _interiors.get("%d:%d" % [b.index, floor_i])
+
+
+# --- wiring (level 3 scanning, or inside a building) ---------------------------
+
+func _draw_wiring() -> void:
+	_wire_mesh.clear_surfaces()
+	var show_all := is_open and level() >= 3
+	var lines := 0
+	for node: Node3D in visible_interiors():
+		var b: BuildingData = world.buildings[node.get_meta("building")]
+		if not show_all and b != inside:
+			continue
+		var devices := node.get_children().filter(func(c): return c.has_method("is_live"))
+		if devices.is_empty():
+			continue
+		var floor_i: int = node.get_meta("floor")
+		var ceiling := BuildingData.floor_top(floor_i) - 0.45
+		var source: Vector3 = node.global_transform * Vector3(b.width * 0.5 - 0.5, BuildingData.floor_base(floor_i) + 1.6, b.depth * 0.5 - 0.5)
+		for dev in devices:
+			if dev.kind == "fuse_box":
+				source = dev.global_position
+		var col := Color(0.4, 1.0, 1.0)
+		if not b.powered:
+			col = Color(0.45, 0.45, 0.55)
+		elif b.overloaded:
+			col = Color(1.0, 0.25, 0.35)
+		if lines == 0:
+			_wire_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+		for dev in devices:
+			if dev.kind == "fuse_box":
+				continue
+			# Up into the ceiling, across, and down to the appliance.
+			var a := Vector3(source.x, ceiling, source.z)
+			var d: Vector3 = dev.global_position
+			var c := Vector3(d.x, ceiling, d.z)
+			for seg in [[source, a], [a, c], [c, d]]:
+				_wire_mesh.surface_set_color(col)
+				_wire_mesh.surface_add_vertex(seg[0])
+				_wire_mesh.surface_set_color(col)
+				_wire_mesh.surface_add_vertex(seg[1])
+			lines += 1
+	if lines > 0:
+		_wire_mesh.surface_end()
+
+
+func wire_count() -> int:
+	return _wire_mesh.get_surface_count()
+
+
+# --- overlays ---------------------------------------------------------------------
 
 func _update_info(near: Array) -> void:
 	for i in _labels.size():
@@ -230,7 +378,12 @@ func _update_info(near: Array) -> void:
 		var what := b.sign_text if b.sign_text != "" else "HOUSE"
 		if b.variant != "":
 			what += " (%s)" % b.variant
-		l.text = "%s\n%d inside" % [what, b.occupants]
+		var flags := ""
+		if b.alarm_armed:
+			flags += "  ALARM"
+		if b.cctv_on:
+			flags += "  CCTV"
+		l.text = "%s\n%d inside%s" % [what, b.occupants, flags]
 		l.global_position = b.lot * Vector3(0, b.height + 2.0, 0)
 		l.visible = true
 
