@@ -1,0 +1,10 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Local logs and temp data from headless Godot runs
+logs/
+.tmp-godot-data/
+.tmp-godot-config/
+.tmp-godot-cache/
+*.tscn.bak
