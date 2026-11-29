@@ -57,14 +57,14 @@ Full plan: [STAGE3.md](STAGE3.md).
 - **3b** ✅ Scanner app and building interiors.
 - **3c** ✅ Appliances, wiring, doors, windows, going inside.
 - Also done: solid buildings with a player silhouette, car theft, GTA-style HUD.
-- **3d** Weapons and destruction.
-  - ✅ Seven weapons, all owned from the start.
-  - ✅ Cars that burn and explode, people knocked down, breakable props and glass.
-  - Still to do:
-    - Explosion craters in building walls.
-    - More breakable props: bins, benches, stalls and trees.
-    - Upper-floor windows that break.
-    - A cap on how much debris is on screen at once.
+- **3d** ✅ Weapons and destruction.
+  - Seven weapons, all owned from the start.
+  - Cars that burn and explode into scorched wrecks.
+  - People knocked down; breakable lamps, hydrants, glass and doors.
+  - Wall craters: dents that never punch through, capped per building and per row.
+  - Upper windows that break and stay dark after a blackout.
+  - Bins, benches, bollards, phone boxes, market stalls and trees that break.
+  - One shared, capped debris mesh; weapons balanced against cars.
 - **3e** Better car controls (new).
   - Handling:
     - A handbrake (Space) for skids and handbrake turns.

@@ -49,7 +49,8 @@ func _ready() -> void:
 	add_child(agent)
 
 	damage = Damageable.new()
-	damage.max_hp = 240.0 if kind == Kind.BUS else 100.0
+	# Balance (3D.5): pistol ~9 shots, shotgun 3-4 close up, SMG ~3 s.
+	damage.max_hp = 650.0 if kind == Kind.BUS else 300.0
 	damage.radius = 2.2 if kind != Kind.BUS else 3.0
 	damage.position = Vector3(0, 1.0, 0)
 	damage.handler = self
@@ -195,6 +196,7 @@ func on_destroyed(_kind: String, _from: Vector3) -> void:
 			world.camera_rig.target_zoom = 34.0
 		world.camera_rig.shake(0.8)
 		world.scorch(global_position)
+		world.damage_facade(at, 6.0)
 	mode = Mode.WRECK
 	speed = 0.0
 	_set_hazards(false)
@@ -211,7 +213,7 @@ func on_destroyed(_kind: String, _from: Vector3) -> void:
 		session.add_chaos(30)
 		session.say("BOOM. %s destroyed" % ["Car", "Cab", "Bus"][kind])
 	# Chain reactions: nearby things take the blast.
-	Damageable.blast(get_tree(), at, 6.0, 70.0)
+	Damageable.blast(get_tree(), at, 6.0, 160.0)
 
 
 ## The player takes the car. Returns the log line.
@@ -335,6 +337,13 @@ func _drive_player(delta: float) -> void:
 			_puff_smoke()
 		speed *= -0.25
 	global_position.y = 0.05
+	# Street furniture goes flying.
+	if absf(speed) > 4.0:
+		var front := global_position + forward() * signf(speed) * length * 0.5
+		for prop in get_tree().get_nodes_in_group("street_props"):
+			if not prop.broken and prop.global_position.distance_to(front) < 1.6:
+				prop.dmg.take(999.0, "vehicle", global_position)
+				speed *= 0.85
 	# People dive out of the way, or don't make it.
 	if absf(speed) > 5.0:
 		var nose := global_position + forward() * signf(speed) * length * 0.5

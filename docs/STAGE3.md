@@ -211,6 +211,16 @@ Everything is already made of boxes, so things break into boxes:
   screen is a single draw call. They're capped at about 200, move with simple
   gravity and bounce in script (no physics engine), and fade after 8 seconds.
 
+### Balance (done)
+Cars have 300 health, buses 650.
+
+| Weapon | Damage | Fire rate | To destroy a car |
+|---|---|---|---|
+| Pistol | 34 per shot | 0.3 s | 9 shots |
+| Shotgun | 8 pellets × 11 | 0.85 s | 4 shots up close |
+| SMG | 8 per shot | 0.08 s | about 3 s of fire |
+| Car explosion | 160 at the centre, falling off over 6 m | — | doesn't chain-destroy healthy cars |
+
 ### Phone budget
 Debris and tracers are one draw call each. A wall rebuild only touches one row
 mesh. Craters are capped per row so the vertex count can't run away.

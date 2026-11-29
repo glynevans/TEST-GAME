@@ -58,6 +58,15 @@ var cctv_on := true                 # recording: hacks inside cost more heat
 var powered := true                 # street supply (junction box blackout)
 var overloaded := false             # fuse box blown: appliances dead
 
+# --- destruction (Stage 3d) -------------------------------------------------
+var row: RowMesh                    # merged mesh this building is part of
+var lit_row: RowMesh                # its lit-windows mesh
+var facade_colour := Color.WHITE
+var facade_dmg: Damageable          # upper facade hit area (windows)
+var window_entries: Array = []      # [RowMesh, record index, lot-local pos, broken]
+var craters: Array = []             # [face (-1 front / 1 back), u, v]
+var wall_marks := 0
+
 
 func appliances_live() -> bool:
 	return powered and not overloaded

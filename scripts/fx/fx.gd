@@ -57,6 +57,12 @@ static func alert_label(text: String, tint: Color) -> Label3D:
 
 ## Chunky voxel debris burst in the colour of whatever broke.
 static func debris(parent: Node3D, pos: Vector3, tint: Color, amount := 18, size := 0.35, power := 7.0) -> void:
+	# Goes through the shared, capped debris pool when there is one.
+	var pool := DebrisPool.of(parent.get_tree())
+	if pool:
+		var at: Vector3 = parent.global_transform * pos if parent.is_inside_tree() else pos
+		pool.burst(at, tint, amount, size, power)
+		return
 	var p := _particles(parent, pos, tint, 0.0, amount, 2.2, size)
 	p.one_shot = true
 	p.explosiveness = 0.95

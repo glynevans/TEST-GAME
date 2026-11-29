@@ -20,6 +20,14 @@ const ReaderScript := preload("res://scripts/devices/card_reader.gd")
 const PedScript := preload("res://scripts/npc/pedestrian.gd")
 const EntranceScript := preload("res://scripts/devices/entrance.gd")
 const WindowScript := preload("res://scripts/devices/smart_window.gd")
+const PropScript := preload("res://scripts/devices/street_prop.gd")
+const CanopyScript := preload("res://scripts/devices/breakable_canopy.gd")
+
+const MAX_CRATERS_PER_BUILDING := 3
+const MAX_CRATERS_PER_ROW := 12
+const MAX_WALL_MARKS := 6
+const SLAB := 1.0          # wall thickness that craters can dent into
+const DENT := 0.8          # deepest dent (never through the slab)
 
 ## Loop centreline: a rounded rectangle, half-size A x B, corner radius R.
 const A := 58.0
@@ -60,7 +68,9 @@ var _sun: DirectionalLight3D
 var _lit_meshes: Array[MeshInstance3D] = []   # hidden during a blackout
 var _blackout_left := 0.0
 var _street := StyleKit.Builder.new()           # kerbs, paint (no x-ray)
-var _props := StyleKit.Builder.new()            # poles, trees, stalls
+var _props := StyleKit.Builder.new()            # poles, trunks, stall counters
+var _dirty_rows := {}                            # RowMesh -> true, rebuilt one per frame
+var _phone_boxes := 0
 
 
 func _enter_tree() -> void:
@@ -77,6 +87,9 @@ func _ready() -> void:
 	session = Session.new()
 	session.name = "Session"
 	add_child(session)
+	var pool := DebrisPool.new()
+	pool.name = "DebrisPool"
+	add_child(pool)
 	_build_environment()
 	_build_ground()
 	_build_road()
@@ -231,6 +244,176 @@ func _set_power(on: bool) -> void:
 	tw.tween_property(_sun, "light_energy", 1.7 if on else 0.7, 0.6)
 
 
+# --------------------------------------------------------------------------
+# Facade damage: craters and broken windows
+# --------------------------------------------------------------------------
+
+## Routes damage on a building's upper facade to facade_hit().
+class FacadeHandler:
+	extends RefCounted
+	var world: Node
+	var b: BuildingData
+
+	func _init(w: Node, building: BuildingData) -> void:
+		world = w
+		b = building
+
+	func on_damaged(_amount: float, kind: String, _from: Vector3) -> void:
+		world.facade_hit(b, kind, b.facade_dmg.last_hit)
+
+
+## A bullet or blast hit a building's upper facade at `at` (world).
+func facade_hit(b: BuildingData, kind: String, at: Vector3) -> void:
+	var reach := 1.8 if kind == "bullet" else 5.5
+	var broke := 0
+	for e: Array in b.window_entries:
+		if e[3]:
+			continue
+		var world_pos: Vector3 = b.lot * e[2]
+		if world_pos.distance_to(at) <= reach:
+			_break_window(b, e)
+			broke += 1
+			if kind == "bullet":
+				break
+	if broke > 0 and b.occupants > 0:
+		session.add_heat(0.3)
+		for ped in get_tree().get_nodes_in_group("pedestrians"):
+			ped.panic_from(at, 15.0)
+
+
+func _break_window(b: BuildingData, e: Array) -> void:
+	e[3] = true
+	var row: RowMesh = e[0]
+	if row.records[e[1]] != null:
+		row.remove(e[1])
+		_dirty_rows[row] = true
+	# A dark broken pane, in the solid mesh so it stays dark after a blackout.
+	var local: Vector3 = e[2]
+	b.row.add(b.lot * Transform3D(Basis(), local + Vector3(0, 0, 0.05)), Vector3(1.0, 1.5, 0.05),
+		Color("1a1424"), 0.0, true, 0, b.index, "decor")
+	_dirty_rows[b.row] = true
+	Fx.debris(self, b.lot * (local + Vector3(0, 0, -0.3)), Color("bfe9ff"), 10, 0.14, 4.0)
+
+
+## An explosion at `centre`: dent nearby walls, crack windows, or (past the
+## caps) just scorch them. Craters never go through the wall.
+func damage_facade(centre: Vector3, radius: float) -> void:
+	for b: BuildingData in buildings:
+		var local: Vector3 = b.lot.affine_inverse() * centre
+		var dx := maxf(0.0, absf(local.x) - b.width * 0.5)
+		var dz := maxf(0.0, absf(local.z) - b.depth * 0.5)
+		var dist := Vector2(dx, dz).length()
+		if dist > radius:
+			continue
+		var face := -1.0 if local.z < 0.0 else 1.0
+		var w := b.width - 0.15
+		var u := clampf(local.x, -w * 0.5 + 1.0, w * 0.5 - 1.0)
+		var v := clampf(local.y + 1.5, 1.2, b.height - 1.5)
+		if dist < radius * 0.7 and b.craters.size() < MAX_CRATERS_PER_BUILDING and b.row.craters < MAX_CRATERS_PER_ROW:
+			b.craters.append([face, u, v])
+			b.row.craters += 1
+			_clear_facade_near(b, face, u, v, 2.6)
+			_regen_body(b)
+		elif b.wall_marks < MAX_WALL_MARKS:
+			b.wall_marks += 1
+			var z := face * (b.depth * 0.5 + 0.03)
+			b.row.add(b.lot * Transform3D(Basis(), Vector3(u, v, z)), Vector3(2.4, 2.2, 0.04),
+				Color("1c1a22"), 0.0, true, 0, b.index, "decor")
+		_dirty_rows[b.row] = true
+		Fx.debris(self, b.lot * Vector3(u, v, face * b.depth * 0.5), b.facade_colour, 10, 0.4, 6.0)
+
+
+## Remove facade details (windows, posters) inside a new crater.
+func _clear_facade_near(b: BuildingData, face: float, u: float, v: float, r: float) -> void:
+	for e: Array in b.window_entries:
+		var l: Vector3 = e[2]
+		if not e[3] and signf(l.z) == face and Vector2(l.x - u, l.y - v).length() < r:
+			e[3] = true
+			var row: RowMesh = e[0]
+			row.remove(e[1])
+			_dirty_rows[row] = true
+	var inv := b.lot.affine_inverse()
+	for i in b.row.records.size():
+		var rec = b.row.records[i]
+		if rec == null or rec[6] != b.index or rec[7] != "decor":
+			continue
+		var l: Vector3 = inv * (rec[0] as Transform3D).origin
+		if signf(l.z) == face and absf(absf(l.z) - b.depth * 0.5) < 0.6 and Vector2(l.x - u, l.y - v).length() < r:
+			b.row.remove(i)
+
+
+## Rebuild a building's main wall box with its craters: the dented faces
+## become a 1 m slab of cells pushed in by up to DENT, over a solid core.
+func _regen_body(b: BuildingData) -> void:
+	var row := b.row
+	for i in row.records.size():
+		var rec = row.records[i]
+		if rec != null and rec[6] == b.index and rec[7] == "body":
+			row.remove(i)
+	var w := b.width - 0.15
+	var h := b.height
+	var d := b.depth
+	var tile := b.facade_tile()
+	var faces := {}
+	for c: Array in b.craters:
+		if not faces.has(c[0]):
+			faces[c[0]] = []
+		faces[c[0]].append(c)
+	var z0 := -d * 0.5 + (SLAB if faces.has(-1.0) else 0.0)
+	var z1 := d * 0.5 - (SLAB if faces.has(1.0) else 0.0)
+	var add := func(centre: Vector3, size: Vector3, col: Color, t: int) -> void:
+		if size.x > 0.01 and size.y > 0.01 and size.z > 0.01:
+			row.add(b.lot * Transform3D(Basis(), centre), size, col, 0.0, true, t, b.index, "body")
+	add.call(Vector3(0, h * 0.5, (z0 + z1) * 0.5), Vector3(w, h, z1 - z0), b.facade_colour, tile)
+	for face: float in faces:
+		var list: Array = faces[face]
+		var outer := face * d * 0.5
+		# Crater region, snapped to a 1 m grid from the wall's corner.
+		var u0 := w * 0.5
+		var u1 := -w * 0.5
+		var v0 := h
+		var v1 := 0.0
+		for c: Array in list:
+			u0 = minf(u0, c[1] - 3.0)
+			u1 = maxf(u1, c[1] + 3.0)
+			v0 = minf(v0, c[2] - 3.0)
+			v1 = maxf(v1, c[2] + 3.0)
+		u0 = clampf(-w * 0.5 + floorf(u0 + w * 0.5), -w * 0.5, w * 0.5)
+		u1 = clampf(-w * 0.5 + ceilf(u1 + w * 0.5), -w * 0.5, w * 0.5)
+		v0 = clampf(floorf(v0), 0.0, h)
+		v1 = clampf(ceilf(v1), 0.0, h)
+		var slab_z := outer - face * SLAB * 0.5
+		# Untouched strips round the crater region.
+		add.call(Vector3((-w * 0.5 + u0) * 0.5, h * 0.5, slab_z), Vector3(u0 + w * 0.5, h, SLAB), b.facade_colour, tile)
+		add.call(Vector3((u1 + w * 0.5) * 0.5, h * 0.5, slab_z), Vector3(w * 0.5 - u1, h, SLAB), b.facade_colour, tile)
+		add.call(Vector3((u0 + u1) * 0.5, v0 * 0.5, slab_z), Vector3(u1 - u0, v0, SLAB), b.facade_colour, tile)
+		add.call(Vector3((u0 + u1) * 0.5, (v1 + h) * 0.5, slab_z), Vector3(u1 - u0, h - v1, SLAB), b.facade_colour, tile)
+		# 1 m cells, dented by distance to the nearest blast.
+		var cu := u0
+		while cu < u1 - 0.01:
+			var cw := minf(1.0, u1 - cu)
+			var cv := v0
+			while cv < v1 - 0.01:
+				var ch := minf(1.0, v1 - cv)
+				var mid := Vector2(cu + cw * 0.5, cv + ch * 0.5)
+				var depth := 0.0
+				for c: Array in list:
+					depth = maxf(depth, DENT * (1.0 - mid.distance_to(Vector2(c[1], c[2])) / 2.6))
+				if depth > 0.0:
+					depth = clampf(depth + (float(hash(mid) % 100) / 100.0 - 0.5) * 0.15, 0.0, DENT)
+				var thick := SLAB - depth
+				var col := b.facade_colour.darkened(depth * 0.7)
+				var t := tile if depth < 0.45 else StyleKit.Tile.CONCRETE
+				add.call(Vector3(mid.x, mid.y, outer - face * (depth + thick * 0.5)), Vector3(cw, ch, thick), col, t)
+				cv += 1.0
+			cu += 1.0
+		# Rubble at the foot of each crater.
+		for c: Array in list:
+			for k in 3:
+				var off := Vector3(c[1] - 1.0 + k, 0.2, face * (d * 0.5 + 0.5 + 0.4 * k))
+				add.call(off, Vector3(0.5, 0.4, 0.5), b.facade_colour.darkened(0.3), StyleKit.Tile.CONCRETE)
+
+
 ## A burnt patch on the ground where something blew up.
 func scorch(at: Vector3) -> void:
 	var mark := StyleKit.box(Vector3(4.0, 0.03, 4.0), Color("1c1a22"), 0.0, false)
@@ -258,6 +441,10 @@ func trigger_alarm(b: BuildingData) -> void:
 
 
 func _process(delta: float) -> void:
+	if not _dirty_rows.is_empty():
+		var row: RowMesh = _dirty_rows.keys()[0]
+		_dirty_rows.erase(row)
+		row.rebuild()
 	for idx: int in _alarms.keys():
 		var entry: Array = _alarms[idx]
 		entry[1] -= delta
@@ -407,6 +594,9 @@ func _build_traffic_lights() -> void:
 		light.road_half_width = ROAD_HALF
 		lights.append(light)
 		var stripe_basis := Basis.looking_at(sample[1], Vector3.UP)
+		for edge in [-1.0, 1.0]:
+			for j in 3:
+				_prop("bollard", loop_offset(s - 2.0 + j * 2.0, (ROAD_HALF + 0.7) * edge), s)
 		for k in range(-4, 5):
 			_street.box(Transform3D(stripe_basis, loop_offset(s, k * 1.1) + Vector3.UP * 0.03),
 				Vector3(0.55, 0.02, 3.0), StyleKit.color("zebra"), 0.0, false)
@@ -453,8 +643,8 @@ func _build_buildings() -> void:
 ## `start` is on the building line, `dir` runs along the row, `out` points
 ## away from the road.
 func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, length: float, depth: float) -> void:
-	var solid := StyleKit.Builder.new()
-	var lit := StyleKit.Builder.new()
+	var solid := RowMesh.new()
+	var lit := RowMesh.new()
 	var row := Node3D.new()
 	row.name = row_name
 	add_child(row)
@@ -477,7 +667,7 @@ func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, le
 		_lit_meshes.append(lit_mi)
 
 
-func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
+func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
 	var lot := b.lot
 	var w := b.width
 	var h := b.height
@@ -485,8 +675,27 @@ func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder
 	var fz := b.front_z()
 	var facade := _facade_colour(b)
 	var body := lot * Transform3D(Basis(), Vector3(0, h * 0.5, 0))
+	b.row = solid
+	b.lit_row = lit
+	b.facade_colour = facade
+	solid.owner = b.index
+	lit.owner = b.index
+	solid.kind = "body"
 	solid.box(body, Vector3(w - 0.15, h, d), facade, 0.0, true, b.facade_tile())
+	solid.kind = "decor"
 	b.body = StyleKit.collider(row, body, Vector3(w - 0.15, h, d))
+	if b.floors > 1:
+		# One hit area over the upper facade: shots and blasts break windows.
+		var fd := Damageable.new()
+		fd.max_hp = 1e9
+		fd.auto_aim = false
+		fd.immune.assign(["taser", "melee", "emp", "vehicle"])
+		fd.box_half = Vector3(w * 0.5, (h - 4.0) * 0.5, 0.4)
+		fd.radius = w * 0.5
+		fd.position = Vector3(0, 2.0, -d * 0.5)
+		fd.handler = FacadeHandler.new(self, b)
+		b.body.add_child(fd)
+		b.facade_dmg = fd
 	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3),
 		facade.darkened(0.35), 0.0, true, StyleKit.Tile.CONCRETE)
 	if rng.randf() < 0.4:
@@ -505,10 +714,14 @@ func _build_building(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder
 		for c in cols:
 			var wx := (c - (cols - 1) * 0.5) * (w / cols)
 			var t := lot * Transform3D(Basis(), Vector3(wx, floor_y, fz - 0.07))
-			if rng.randf() < 0.35:
+			var target: RowMesh = lit if rng.randf() < 0.35 else solid
+			target.kind = "window"
+			if target == lit:
 				lit.box(t, Vector3(1.1, 1.6, 0.12), StyleKit.color("window_lit"), 0.6, true, StyleKit.Tile.SASH_WINDOW)
 			else:
 				solid.box(t, Vector3(1.1, 1.6, 0.12), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
+			target.kind = "decor"
+			b.window_entries.append([target, target.last_index(), Vector3(wx, floor_y, fz), false])
 			b.windows.append(Transform3D(Basis(), Vector3(wx, floor_y, fz)))
 		floor_y += 3.2
 
@@ -615,15 +828,16 @@ func _build_market() -> void:
 			var canopy := StyleKit.facade(rng)
 			_props.box(stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6), Color("8d6e63"), 0.0, true, StyleKit.Tile.BOARDS)
 			StyleKit.collider(self, stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6))
-			for post_x in [-1.5, 1.5]:
-				_props.box(stall * Transform3D(Basis(), Vector3(post_x, 1.3, -0.7)), Vector3(0.15, 2.6, 0.15), Color("3e2f2a"))
-			for k in 4:
-				_props.box(stall * Transform3D(Basis(Vector3.RIGHT, -0.2), Vector3(-1.2 + k * 0.8, 2.7, -0.3)),
-					Vector3(0.8, 0.2, 2.2), canopy if k % 2 == 0 else Color("f4efe6"))
+			var top: Node3D = CanopyScript.new()
+			top.kind = "stall"
+			top.colour = canopy
+			top.position = stall.origin
+			add_child(top)
 			if rng.randf() < 0.5:
 				var reader: Node3D = ReaderScript.new()
 				reader.position = stall.origin + Vector3(0.9, 1.0, 0.5)
 				add_child(reader)
+				top.reader = reader
 		x += 5.0
 	# String lights over the yard (part of the blackout).
 	var bulbs := StyleKit.Builder.new()
@@ -667,8 +881,16 @@ func _build_street_props() -> void:
 				var lamp: Node3D = LampScript.new()
 				lamp.position = p
 				add_child(lamp)
-			elif rng.randf() < 0.55:
-				_tree(loop_offset(s, (ROAD_HALF + 2.6) * edge))
+			else:
+				var roll := rng.randf()
+				var at := loop_offset(s, (ROAD_HALF + 2.6) * edge)
+				if roll < 0.45:
+					_tree(at)
+				elif roll < 0.85:
+					_prop("bin" if roll < 0.68 else "bench", at, s)
+				elif _phone_boxes < 4:
+					_phone_boxes += 1
+					_prop("phone_box", loop_offset(s, (ROAD_HALF + 3.2) * edge), s)
 		s += 9.0
 		i += 1
 	var names := ["CAMDEN HIGH ST  NW1", "PARKWAY  NW1", "CHALK FARM RD  NW1", "JAMESTOWN RD  NW1"]
@@ -692,10 +914,22 @@ func _build_street_props() -> void:
 
 
 func _tree(pos: Vector3) -> void:
-	var leaf := StyleKit.color("tree")
 	_props.box(Transform3D(Basis(), pos + Vector3.UP * 1.2), Vector3(0.45, 2.4, 0.45), StyleKit.color("trunk"))
-	_props.box(Transform3D(Basis(), pos + Vector3.UP * 3.0), Vector3(2.6, 1.6, 2.6), leaf)
-	_props.box(Transform3D(Basis(), pos + Vector3.UP * 4.3), Vector3(1.7, 1.2, 1.7), leaf.lightened(0.15))
+	var top: Node3D = CanopyScript.new()
+	top.kind = "tree"
+	top.colour = StyleKit.color("tree")
+	top.position = pos
+	add_child(top)
+
+
+## A breakable bit of street furniture facing the road.
+func _prop(kind: String, at: Vector3, s: float) -> void:
+	var p: Node3D = PropScript.new()
+	p.kind = kind
+	p.position = at
+	var t: Vector3 = loop_sample(s)[1]
+	p.rotation.y = atan2(-t.x, -t.z)
+	add_child(p)
 
 
 ## Junction boxes and hydrants on the pavements.

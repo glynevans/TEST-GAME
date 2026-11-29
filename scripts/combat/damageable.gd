@@ -16,6 +16,10 @@ signal destroyed
 var box_half := Vector3.ZERO
 ## Damage kinds this ignores (e.g. a lamp doesn't care about a taser).
 var immune: Array[String] = []
+## Touch auto-aim may pick this (off for walls and street clutter).
+var auto_aim := true
+## Where it was last hit (bullet end point, or blast centre).
+var last_hit := Vector3.ZERO
 
 var hp := 50.0
 var handler: Object
@@ -89,4 +93,5 @@ static func blast(tree: SceneTree, centre: Vector3, r: float, damage: float, kin
 		var d: Damageable = n
 		var dist := d.global_position.distance_to(centre)
 		if dist < r + d.radius:
+			d.last_hit = centre
 			d.take(damage * clampf(1.0 - dist / (r + d.radius), 0.25, 1.0), kind, centre)

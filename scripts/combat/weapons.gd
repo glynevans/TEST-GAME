@@ -16,7 +16,7 @@ const WEAPONS := {
 	"paint":   {"label": "Paint gun", "kind": "paint", "dmg": 0.0, "rate": 0.6, "range": 30.0, "ammo": 20, "heat": 0.0},
 	"emp":     {"label": "EMP grenade", "kind": "emp", "dmg": 0.0, "rate": 1.0, "range": 18.0, "ammo": 4, "heat": 0.5},
 	"pistol":  {"label": "Pistol", "kind": "bullet", "dmg": 34.0, "rate": 0.3, "range": 40.0, "ammo": 60, "heat": 0.5, "spread": 1.5},
-	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 14.0, "rate": 0.08, "range": 30.0, "ammo": 240, "heat": 0.18, "spread": 5.0},
+	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 8.0, "rate": 0.08, "range": 30.0, "ammo": 240, "heat": 0.18, "spread": 5.0},
 	"shotgun": {"label": "Shotgun", "kind": "bullet", "dmg": 11.0, "rate": 0.85, "range": 16.0, "ammo": 32, "heat": 0.8, "spread": 9.0, "pellets": 8},
 }
 const ORDER := ["baton", "taser", "paint", "emp", "pistol", "smg", "shotgun"]
@@ -123,7 +123,7 @@ func _auto_aim(from: Vector3) -> Vector3:
 	var reach: float = WEAPONS[current].range
 	for n in get_tree().get_nodes_in_group("damageable"):
 		var d: Damageable = n
-		if d.dead or d.is_ancestor_of(self) or (_player.get("vehicle") and d.get_parent() == _player.vehicle):
+		if d.dead or not d.auto_aim or d.is_ancestor_of(self) or (_player.get("vehicle") and d.get_parent() == _player.vehicle):
 			continue
 		var v := d.global_position - from
 		var dist := v.length()
@@ -237,6 +237,7 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 			hit_target = d
 	var end := from + dir * best
 	if hit_target:
+		hit_target.last_hit = end
 		match w.kind:
 			"paint":
 				var h := hit_target.get_parent().find_children("*", "Hackable", false, false)

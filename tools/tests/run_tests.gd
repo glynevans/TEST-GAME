@@ -35,6 +35,7 @@ func _run() -> void:
 	await _test_building_systems()
 	await _test_car_theft()
 	await _test_weapons()
+	await _test_destruction()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -661,6 +662,106 @@ func _test_weapons() -> void:
 	w._cooldown = 0.0
 	w.select("shotgun")
 	_check(not w.fire(), "no ammo, no shot")
+
+
+# --- Stage 3d: craters, windows, props, debris, balance -------------------------
+
+func _test_destruction() -> void:
+	# Debris pool: one draw call, capped.
+	var pool := DebrisPool.of(self)
+	_check(pool != null and pool.multimesh.instance_count == pool.cap, "one shared debris mesh")
+	var nodes_before := world.get_child_count()
+	for i in 12:
+		Fx.explosion(world, Vector3(i, 1, 0))
+	await _frames(3)
+	_check(pool.live_count() <= pool.cap, "debris never exceeds the cap (%d/%d)" % [pool.live_count(), pool.cap])
+	_check(world.get_child_count() <= nodes_before + 12 * 2, "explosions don't pile up debris nodes")
+
+	# Craters.
+	var b := _first(func(x): return x.floors > 2 and x.craters.is_empty())
+	var row: RowMesh = b.row
+	var verts := row.vertex_count()
+	var front := b.lot * Vector3(0, 1.0, b.front_z() - 2.0)
+	world.damage_facade(front, 6.0)
+	await _frames(3)
+	_check(b.craters.size() == 1 and row.vertex_count() > verts, "a blast by a wall dents it (verts %d -> %d)" % [verts, row.vertex_count()])
+	_check(world.scanner.visible_interiors().is_empty(), "craters don't show the inside")
+	for i in 4:
+		world.damage_facade(b.lot * Vector3(-2.0 + i, 1.0, b.front_z() - 2.0), 6.0)
+		await _frames(2)
+	_check(b.craters.size() == 3, "at most 3 craters per building (%d)" % b.craters.size())
+	_check(b.wall_marks >= 1, "past the cap, blasts just scorch the wall")
+	var body_boxes := row.records.filter(func(r): return r != null and r[6] == b.index and r[7] == "body")
+	var thinnest := 99.0
+	for r in body_boxes:
+		thinnest = minf(thinnest, (r[1] as Vector3).z)
+	_check(thinnest >= 0.19, "dents never go through the wall (thinnest %.2f m)" % thinnest)
+
+	# Upper windows.
+	var wb := _first(func(x): return x.floors > 1 and x.craters.is_empty() and x.window_entries.any(func(e): return e[0] == x.lit_row and not e[3]))
+	var entry: Array = wb.window_entries.filter(func(e): return e[0] == wb.lit_row and not e[3])[0]
+	var lit_row: RowMesh = wb.lit_row
+	var lit_verts := lit_row.vertex_count()
+	wb.occupants = 2
+	session.heat = 0.0
+	var heat := session.heat
+	var win_pos: Vector3 = wb.lot * entry[2]
+	wb.facade_dmg.last_hit = win_pos
+	wb.facade_dmg.take(10.0, "bullet", win_pos + Vector3(0, 0, -5))
+	await _frames(3)
+	_check(entry[3] and lit_row.vertex_count() < lit_verts, "a shot window comes out of the lit mesh")
+	_check(session.heat > heat, "breaking windows of an occupied building adds heat")
+	world.blackout(2.0)
+	world._blackout_left = 0.01
+	await _frames(3)
+	_check(lit_row.records[entry[1]] == null, "a broken window stays dark after the blackout")
+
+	# Props.
+	var props := get_nodes_in_group("street_props")
+	var kinds := {}
+	for pr in props:
+		kinds[pr.kind] = true
+	_check(kinds.has("bin") and kinds.has("bench") and kinds.has("bollard") and kinds.has("phone_box"),
+		"bins, benches, bollards and phone boxes on the street (%s)" % [kinds.keys()])
+	var bin = props.filter(func(x): return x.kind == "bin")[0]
+	bin.dmg.take(5.0, "taser", Vector3.ZERO)
+	_check(not bin.broken, "props shrug off the taser")
+	bin.dmg.take(50.0, "bullet", Vector3.ZERO)
+	_check(bin.broken, "a shot bin tips over")
+	var stalls := world.find_children("*", "Node3D", true, false).filter(func(n): return n.get_script() == load("res://scripts/devices/breakable_canopy.gd"))
+	var stall = stalls.filter(func(x): return x.kind == "stall" and x.reader != null)[0]
+	stall.get_node("Damageable") if false else null
+	for c in stall.get_children():
+		if c is Damageable:
+			c.take(100.0, "explosion", Vector3.ZERO)
+	_check(stall.broken and stall.reader.till == 0, "a blown-up stall collapses and its card reader dies")
+	var tree = stalls.filter(func(x): return x.kind == "tree")[0]
+	var tdmg: Damageable = tree.get_children().filter(func(c): return c is Damageable)[0]
+	tdmg.take(100.0, "taser", Vector3.ZERO)
+	_check(not tree.broken, "trees ignore the taser")
+	tdmg.take(100.0, "bullet", Vector3.ZERO)
+	_check(tree.broken, "trees lose their leaves")
+
+	# A stolen car knocks a bollard over.
+	var bollard = props.filter(func(x): return x.kind == "bollard" and not x.broken)[0]
+	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode == 0 and c.kind == 0)[0]
+	car.mode = 3
+	car.speed = 12.0
+	car.global_position = bollard.global_position - car.forward() * 2.2
+	car._drive_player(0.016)
+	_check(bollard.broken, "driving into a bollard knocks it over")
+	car.mode = 4
+	car.speed = 0.0
+
+	# Balance: shots to destroy a car with each gun.
+	var w: Dictionary = player.weapons.WEAPONS
+	var hp := 300.0
+	var pistol_shots := ceili(hp / w.pistol.dmg)
+	var shotgun_shots := ceili(hp / (w.shotgun.dmg * w.shotgun.pellets))
+	var smg_secs: float = hp / w.smg.dmg * w.smg.rate
+	_check(pistol_shots >= 8 and pistol_shots <= 10, "pistol: %d shots per car" % pistol_shots)
+	_check(shotgun_shots >= 3 and shotgun_shots <= 4, "shotgun: %d close-range shots per car" % shotgun_shots)
+	_check(smg_secs >= 2.5 and smg_secs <= 3.5, "SMG: %.1f s of fire per car" % smg_secs)
 
 
 func _test_draw_budget() -> void:

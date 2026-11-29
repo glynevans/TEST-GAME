@@ -45,6 +45,7 @@ func hack_actions() -> Array:
 func on_destroyed(_kind: String, _from: Vector3) -> void:
 	Fx.explosion(get_parent(), global_position + Vector3.UP, Color("3d5a4c"))
 	world.camera_rig.shake(0.4)
+	world.damage_facade(global_position, 4.0)
 	if not world.blackout_active():
 		world.blackout(BLACKOUT_TIME)
 	Damageable.blast(get_tree(), global_position, 3.0, 20.0)
