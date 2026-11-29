@@ -161,16 +161,24 @@ Same two-hack component as Stage 2. Examples:
 
 ## 3d — Weapons and destruction
 
-### Weapons (needs your decision on tone, see below)
-A hacker's kit that works with the hacking, rather than an arsenal:
+### Weapons (decided: real guns included)
+A hacker's kit plus real firearms. Guns are the loud option: they do the most
+damage and bring the most heat.
 
-| Weapon | What it does |
-|---|---|
-| **Stun baton** (melee) | Knocks people down; they get up and flee |
-| **Taser pistol** | Ranged knock-down; short range, slow reload |
-| **EMP grenade** | Everything electrical in a radius dies: lights out, cars stall, cameras blind, phones off |
-| **Spray-paint gun** | Tag a target, then hack it from any distance |
-| *(optional)* **Pistol** | Real gun. Lots of heat, scares the whole street |
+| Weapon | What it does | Heat |
+|---|---|---|
+| **Stun baton** (melee) | Knocks people down; they get up and flee | low |
+| **Taser** | Ranged knock-down; short range, slow reload | low |
+| **EMP grenade** | Everything electrical in a radius dies: lights out, cars stall, cameras blind, phones off | medium |
+| **Spray-paint gun** | Tag a target, then hack it from any distance | none |
+| **Pistol** | Reliable sidearm; breaks glass, damages cars | high |
+| **SMG** | Fast fire, shreds cars and props, weak at range | very high |
+| **Shotgun** | Short range, blows out shopfronts and doors | very high |
+
+- Guns are bought or found (Stage 4 can gate them behind contacts).
+- People who are shot drop in a stylised voxel tumble (no gore) and the whole
+  street panics. Police treat gunfire as top priority.
+- Ammo is limited and shown on the HUD.
 
 - **Aiming on desktop:** aim with the mouse cursor and click to fire. A ray goes
   from the camera through the cursor to the ground.
@@ -250,10 +258,8 @@ mesh. Craters are capped per row so the vertex count can't run away.
 
 ## Decisions for you
 
-1. **Weapons tone.** My recommendation: the hacker kit (baton, taser, EMP, paint
-   gun), with people knocked down and fleeing rather than killed, and the pistol
-   left as an option to add later. This keeps the game's tone playful and the
-   stylised look consistent.
+1. **Weapons tone.** Decided: real guns are in (pistol, SMG, shotgun) alongside
+   the hacker kit. Shown in a stylised way, with voxel tumbles and no gore.
 2. **Scanner upgrades.** Buy them with money, earn them by stealing intel, or both
    (I'd do both).
 3. **Building collapse.** It's out of scope for the browser. Craters and broken
