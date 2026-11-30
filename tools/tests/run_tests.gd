@@ -19,6 +19,7 @@ func _run() -> void:
 	await _frames(20)
 	player = world.player
 	session = world.session
+	player.invulnerable = true     # stray blasts in other tests shouldn't flatline you
 
 	await _test_traffic()
 	await _test_camera()
@@ -41,6 +42,7 @@ func _run() -> void:
 	await _test_handling()
 	await _test_lock_on()
 	await _test_breaking_things()
+	await _test_hud_and_health()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -179,7 +181,7 @@ func _test_lights_and_chaos() -> void:
 		lit_hidden = lit_hidden and not mi.visible
 	_check(world.blackout_active() and lit_hidden, "junction box blacks out windows and lamps")
 	_check(not box.can_hack(), "can't stack blackouts")
-	world._blackout_left = 0.01
+	world._blackout_left = 0.000001
 	await _frames(3)
 	_check(world._lit_meshes[0].visible, "power comes back after the blackout")
 
@@ -513,7 +515,7 @@ func _test_building_systems() -> void:
 	b.overloaded = false
 	world.blackout(5.0)
 	_check(not b.powered and (pc_like.is_empty() or not pc_like[0].can_hack()), "a street blackout kills appliances inside")
-	world._blackout_left = 0.01
+	world._blackout_left = 0.000001
 	await _frames(3)
 	_check(b.powered, "power back after the blackout")
 	node.queue_free()
@@ -583,7 +585,7 @@ func _stand_off(target: Vector3, dist: float) -> void:
 
 func _test_weapons() -> void:
 	var w: WeaponController = player.weapons
-	_check(w.owned.size() == 8 and w.WEAPONS.has("smg") and w.WEAPONS.has("grenade"), "pistol, SMG, shotgun, grenades + hacker kit")
+	_check(w.owned.size() == 11 and w.WEAPONS.has("smg") and w.WEAPONS.has("grenade"), "pistol, SMG, shotgun, grenades + hacker kit")
 
 	# Pistol on a pedestrian: they go down for good.
 	var ped: Node3D = get_nodes_in_group("pedestrians")[2]
@@ -719,7 +721,7 @@ func _test_destruction() -> void:
 	_check(entry[3] and lit_row.vertex_count() < lit_verts, "a shot window comes out of the lit mesh")
 	_check(session.heat > heat, "breaking windows of an occupied building adds heat")
 	world.blackout(2.0)
-	world._blackout_left = 0.01
+	world._blackout_left = 0.000001
 	await _frames(3)
 	_check(lit_row.records[entry[1]] == null, "a broken window stays dark after the blackout")
 
@@ -1064,6 +1066,78 @@ func _test_breaking_things() -> void:
 	_check(ram.damage.hp < self_hp, "a hard crash damages your own car")
 	_check(b2.wall_hp < wall_hp, "and the wall you hit")
 	ram.queue_free()
+
+
+func _test_hud_and_health() -> void:
+	var w: WeaponController = player.weapons
+	_check(w.ORDER.size() == 8 and w.ORDER.has("rifle") and w.ORDER.has("sniper") and w.ORDER.has("rpg") and w.ORDER.has("baton"),
+		"the wheel holds 8 combat weapons: melee, pistol, SMG, rifle, shotgun, sniper, RPG, grenade")
+	w.select("rifle")
+	_check(w.mag["rifle"] == 30 and w.reserve["rifle"] == 240, "assault rifle: 30 / 240")
+	w.select("pistol")
+	w.next_gadget()
+	var g1 := w.current
+	w.next_gadget()
+	_check(g1 == "taser" and w.current == "paint" and w.is_gadget("paint"), "9 cycles the gadgets (taser -> paint)")
+	w.next_weapon()
+	_check(w.current in w.ORDER, "the wheel / Z go back to combat weapons (%s)" % w.current)
+
+	# Health and armour.
+	player.invulnerable = false
+	player.health = player.MAX_HEALTH
+	player.armour = 50.0
+	player.on_damaged(40.0, "bullet", Vector3.ZERO)
+	_check(player.armour < 50.0 and player.health > 80.0 and player.health < 100.0,
+		"armour soaks most of a hit (health %.0f, armour %.0f)" % [player.health, player.armour])
+	session.money = 1000
+	player.on_damaged(500.0, "explosion", Vector3.ZERO)
+	_check(player.knocked_out and session.money == 900, "at zero health you're flatlined and pay the clinic (£%d)" % session.money)
+	player._process(player.RESPAWN_TIME + 0.2)
+	_check(not player.knocked_out and player.health == player.MAX_HEALTH, "...and wake up a few seconds later")
+	player.health = 10.0
+	player._since_hit = 99.0
+	player._process(10.0)
+	_check(is_equal_approx(player.health, player.REGEN_TO), "health creeps back to 40 after a quiet spell (%.0f)" % player.health)
+	player.health = player.MAX_HEALTH
+	player.invulnerable = true
+
+	# Focus: slow time while the bar lasts.
+	player.focus = 1.0
+	player.set_focus(true)
+	_check(player.focus_on and is_equal_approx(Engine.time_scale, player.FOCUS_SCALE), "V: Focus slows the world")
+	w.open_wheel()
+	w.close_wheel(false)
+	_check(is_equal_approx(Engine.time_scale, player.FOCUS_SCALE), "closing the weapon wheel keeps Focus slow-mo")
+	player._process(1.0 * Engine.time_scale)
+	_check(player.focus < 0.9, "Focus drains while on (%.2f)" % player.focus)
+	player.set_focus(false)
+	_check(is_equal_approx(Engine.time_scale, 1.0), "...and time runs normally when it's off")
+	player.focus = 0.05
+	player.set_focus(true)
+	_check(not player.focus_on, "Focus needs some charge to start")
+	player.focus = 1.0
+
+	# RPG: a rocket that blows up what it hits.
+	var car: Node3D = get_nodes_in_group("cars").filter(func(c): return c.mode in [0, 1] and not c.damage.dead)[0]
+	car.set_physics_process(false)
+	var hp: float = car.damage.hp
+	var rk: Node3D = load("res://scripts/combat/rocket.gd").new()
+	world.add_child(rk)
+	var from: Vector3 = car.global_position + Vector3(12, 1.0, 0)
+	rk.launch(from, car.global_position + Vector3.UP * 1.0 - from, 40.0, 220.0, player)
+	await _frames(40)
+	_check(not is_instance_valid(rk) and (car.damage.hp < hp - 100.0 or car.damage.dead), "an RPG rocket blows up the car it hits (%.0f -> %.0f)" % [hp, car.damage.hp])
+
+	# Where you are.
+	_check(world.place_name(Vector3(0, 0, -world.B))[0] == "CAMDEN HIGH STREET" and world.place_name(Vector3(world.A, 0, 0))[0] == "PARKWAY",
+		"street names by side of the block")
+	_check(world.place_name(Vector3.ZERO)[0] == "CAMDEN MARKET", "the middle is the market")
+	await _frames(40)
+	_check(world.hud.place[0] != "", "the HUD shows the street you're on (%s)" % world.hud.place[0])
+	var s_rifle: Array = world.hud.weapon_stats(w.WEAPONS["rifle"])
+	var s_sniper: Array = world.hud.weapon_stats(w.WEAPONS["sniper"])
+	_check(s_sniper[0] > s_rifle[0] and s_rifle[1] > s_sniper[1] and s_sniper[2] > s_rifle[2],
+		"wheel stat bars: sniper hits harder and truer, the rifle fires faster")
 
 
 func _test_draw_budget() -> void:

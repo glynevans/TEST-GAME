@@ -175,6 +175,25 @@ func loop_offset(s: float, side: float) -> Vector3:
 	return sample[0] + Vector3.UP.cross(sample[1]).normalized() * side
 
 
+## Street and district for the HUD's location readout: [street, district].
+const PLACE_NAMES := [
+	["CAMDEN HIGH STREET", "CAMDEN TOWN"],
+	["PARKWAY", "CAMDEN TOWN"],
+	["CHALK FARM ROAD", "CHALK FARM"],
+	["JAMESTOWN ROAD", "CAMDEN LOCK"],
+]
+
+
+func place_name(pos: Vector3) -> Array:
+	if absf(pos.x) < A - ROAD_HALF - 1.0 and absf(pos.z) < B - ROAD_HALF - 1.0:
+		return ["CAMDEN MARKET", "CAMDEN LOCK"]
+	var nx := pos.x / A
+	var nz := pos.z / B
+	if absf(nz) >= absf(nx):
+		return PLACE_NAMES[0] if nz < 0.0 else PLACE_NAMES[2]
+	return PLACE_NAMES[1] if nx > 0.0 else PLACE_NAMES[3]
+
+
 func _loop_key_distances() -> Array[float]:
 	var out: Array[float] = []
 	var cursor := 0.0

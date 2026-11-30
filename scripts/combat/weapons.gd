@@ -32,8 +32,15 @@ const WEAPONS := {
 	"smg":     {"label": "SMG", "kind": "bullet", "dmg": 8.0, "rate": 0.08, "range": 30.0, "mag": 32, "reserve": 192, "reload": 1.6, "heat": 0.18, "spread": 4.0, "kick": 0.35},
 	"shotgun": {"label": "Shotgun", "kind": "bullet", "dmg": 11.0, "rate": 0.85, "range": 16.0, "mag": 6, "reserve": 24, "reload": 2.2, "heat": 0.8, "spread": 9.0, "kick": 1.2, "pellets": 8},
 	"grenade": {"label": "Grenade", "kind": "frag", "dmg": 140.0, "rate": 1.0, "range": 20.0, "mag": 1, "reserve": 5, "reload": 0.8, "heat": 1.2, "spread": 0.0, "kick": 0.0},
+	"rifle":   {"label": "Assault rifle", "kind": "bullet", "dmg": 18.0, "rate": 0.11, "range": 40.0, "mag": 30, "reserve": 240, "reload": 1.8, "heat": 0.3, "spread": 2.5, "kick": 0.35},
+	"sniper":  {"label": "Sniper rifle", "kind": "bullet", "dmg": 120.0, "rate": 1.2, "range": 70.0, "mag": 5, "reserve": 25, "reload": 2.4, "heat": 0.9, "spread": 0.2, "kick": 1.5},
+	"rpg":     {"label": "RPG", "kind": "rocket", "dmg": 220.0, "rate": 1.0, "range": 60.0, "mag": 1, "reserve": 4, "reload": 2.5, "heat": 2.0, "spread": 0.5, "kick": 1.8},
 }
-const ORDER := ["baton", "taser", "paint", "emp", "pistol", "smg", "shotgun", "grenade"]
+## The weapon wheel: 8 combat slots, keys 1-8.
+const ORDER := ["baton", "pistol", "smg", "rifle", "shotgun", "sniper", "rpg", "grenade"]
+## Hacker gadgets: key 9 cycles through them.
+const GADGETS := ["taser", "paint", "emp"]
+const RocketScript := preload("res://scripts/combat/rocket.gd")
 const FragScript := preload("res://scripts/combat/frag_grenade.gd")
 const LOCK_RANGE_BONUS := 4.0
 const WHEEL_HOLD := 0.25      # seconds holding Z before the wheel opens
@@ -44,7 +51,7 @@ var mag := {}
 var reserve := {}
 ## Total rounds left (mag + reserve) per weapon, -1 = unlimited.
 var ammo := {}
-var current := "pistol"
+var current := "rifle"
 var aim_point := Vector3.ZERO
 var aiming := false
 var bloom := 0.0
@@ -70,7 +77,7 @@ var _lock_scan := 0.0
 
 func _ready() -> void:
 	_player = get_parent()
-	owned.assign(ORDER)
+	owned.assign(ORDER + GADGETS)
 	for w: String in WEAPONS:
 		mag[w] = WEAPONS[w].mag
 		reserve[w] = WEAPONS[w].reserve
@@ -119,9 +126,22 @@ func select(name: String) -> void:
 		_emit_changed()
 
 
+## Wheel / Z / mouse wheel cycle the 8 combat weapons.
 func next_weapon(step := 1) -> void:
-	var i := owned.find(current)
-	select(owned[(i + step + owned.size()) % owned.size()])
+	var i := ORDER.find(current)
+	if i < 0:
+		i = 0 if step > 0 else 1
+	select(ORDER[(i + step + ORDER.size()) % ORDER.size()])
+
+
+## Key 9 / GDG: cycle the hacker gadgets.
+func next_gadget() -> void:
+	var i := GADGETS.find(current)
+	select(GADGETS[(i + 1) % GADGETS.size()])
+
+
+func is_gadget(name: String) -> bool:
+	return name in GADGETS
 
 
 ## Gun is up: aiming, fired recently, or locked on. The player faces the
@@ -140,6 +160,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		cycle_target()
 	elif event.is_action_pressed("reload"):
 		reload()
+	elif event.is_action_pressed("gadget_next"):
+		next_gadget()
 	elif event.is_action_pressed("weapon_next"):
 		_z_held = 0.0
 	elif event.is_action_released("weapon_next"):
@@ -278,7 +300,7 @@ func close_wheel(apply: bool) -> void:
 	if not wheel_open:
 		return
 	wheel_open = false
-	Engine.time_scale = 1.0
+	Engine.time_scale = 0.45 if _player.get("focus_on") else 1.0
 	if apply:
 		select(wheel_choice)
 	wheel_changed.emit(false)
@@ -490,6 +512,10 @@ func fire(at := Vector3.INF) -> bool:
 		vis.rotation.y = atan2(-flat.x, -flat.z)
 
 	match w.kind:
+		"rocket":
+			var rk: Node3D = RocketScript.new()
+			_player.get_parent().add_child(rk)
+			rk.launch(from + flat * 0.8, dir, w.range, w.dmg, _player)
 		"frag":
 			var fg: Node3D = FragScript.new()
 			_player.get_parent().add_child(fg)

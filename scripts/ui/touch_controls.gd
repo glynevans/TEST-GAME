@@ -56,6 +56,8 @@ func _buttons() -> Dictionary:
 		"weapon": [Vector2(s.x - 480, s.y - 330), 38.0],
 		"crouch": [Vector2(s.x - 600, s.y - 80), 44.0],
 		"target": [Vector2(s.x - 600, s.y - 240), 40.0],
+		"gadget": [Vector2(s.x - 600, s.y - 390), 36.0],
+		"focus": [Vector2(s.x - 720, s.y - 160), 40.0],
 	}
 	if _world and _world.inside and _world.inside.use_prompt() not in ["", "Locked"]:
 		buttons["use"] = [Vector2(s.x - 330, s.y - 260), 50.0]
@@ -66,6 +68,7 @@ func _buttons() -> Dictionary:
 		buttons.erase("weapon")
 		buttons.erase("crouch")
 		buttons.erase("target")
+		buttons.erase("gadget")
 	var sc: Scanner = _world.scanner if _world else null
 	var inside_now: bool = _world != null and _world.inside != null and _world.inside.inside != null
 	if inside_now:
@@ -236,6 +239,10 @@ func _fire(id: String) -> void:
 			_world.player.crouch_or_cover()
 		"target":
 			_world.player.weapons.cycle_target()
+		"gadget":
+			_world.player.weapons.next_gadget()
+		"focus":
+			_world.player.toggle_focus()
 
 
 func _process(_delta: float) -> void:
@@ -308,9 +315,13 @@ func _on_draw() -> void:
 				text = "BRAKE"
 			"target":
 				text = "TGT"
+			"gadget":
+				text = "GDG"
+			"focus":
+				text = "FOCUS"
 			"boost":
 				text = "BOOST"
-		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open)
+		var lit: bool = _pressed.has(id) or (id == "scan" and _world != null and _world.scanner.is_open) 			or (id == "focus" and _world != null and _world.player.focus_on)
 		var fill := Color(hack_col, 0.75) if lit else ink
 		_pad.draw_circle(centre, radius, fill)
 		_pad.draw_arc(centre, radius, 0, TAU, 40, Color(hack_col, 1.0 if enabled else 0.3), 4.0)

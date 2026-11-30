@@ -44,6 +44,38 @@ var aim_dir := Vector3.ZERO     # set by WeaponController while a gun is up
 var _capsule: CapsuleShape3D
 var _leave_timer := 0.0
 
+# --- health, armour, Focus ------------------------------------------------------
+## Health (green bar) and armour (blue bar). Armour soaks most of each hit
+## until it's gone. Health creeps back up to REGEN_TO after a quiet spell.
+## At zero you're flatlined: you wake up at the clinic a few seconds later,
+## a bit poorer.
+signal hurt(amount: float)
+signal flatlined
+const MAX_HEALTH := 100.0
+const MAX_ARMOUR := 100.0
+const ARMOUR_SOAK := 0.6
+const REGEN_DELAY := 6.0
+const REGEN_TO := 40.0
+const RESPAWN_TIME := 3.0
+## Focus (yellow bar, V / FOCUS): slow the world down. Drains while on,
+## refills while off, needs FOCUS_MIN to start.
+const FOCUS_SCALE := 0.45
+const FOCUS_DRAIN := 0.2        # per real second
+const FOCUS_REFILL := 0.06
+const FOCUS_MIN := 0.15
+
+var health := MAX_HEALTH
+var armour := 50.0
+var focus := 1.0
+var focus_on := false
+var knocked_out := false
+## Tests (and cutscenes) switch damage off.
+var invulnerable := false
+var respawn_point := Vector3.INF
+var _since_hit := 99.0
+var _respawn_t := 0.0
+var _hurtbox: Damageable
+
 func _ready() -> void:
 	add_to_group("blockers")
 	add_to_group("player")
@@ -71,6 +103,100 @@ func _ready() -> void:
 	weapons = WeaponController.new()
 	weapons.name = "Weapons"
 	add_child(weapons)
+
+	# Bullets and blasts hit this; the damage goes to health and armour.
+	_hurtbox = Damageable.new()
+	_hurtbox.name = "Hurtbox"
+	_hurtbox.max_hp = 1.0e9
+	_hurtbox.radius = 0.55
+	_hurtbox.position.y = 1.0
+	_hurtbox.auto_aim = false
+	_hurtbox.immune.assign(["emp", "paint"])
+	_hurtbox.handler = self
+	add_child(_hurtbox)
+
+
+func on_damaged(amount: float, kind: String, _from: Vector3) -> void:
+	_hurtbox.hp = _hurtbox.max_hp
+	if invulnerable or knocked_out or vehicle != null:
+		return        # the car takes the hits while you're in it
+	if kind == "taser":
+		amount = 5.0
+	var soaked := minf(armour, amount * ARMOUR_SOAK)
+	armour -= soaked
+	health = maxf(0.0, health - (amount - soaked))
+	_since_hit = 0.0
+	hurt.emit(amount)
+	if health <= 0.0:
+		_flatline()
+
+
+func heal(amount: float, armour_amount := 0.0) -> void:
+	health = minf(MAX_HEALTH, health + amount)
+	armour = minf(MAX_ARMOUR, armour + armour_amount)
+
+
+func _flatline() -> void:
+	knocked_out = true
+	_respawn_t = RESPAWN_TIME
+	set_focus(false)
+	leave_cover()
+	set_crouched(false)
+	velocity = Vector3.ZERO
+	_visual.rotation.x = -1.45
+	_visual.position.y = 0.3
+	var world := get_tree().get_first_node_in_group("level")
+	if world and world.get("session"):
+		var s = world.session
+		var fee: int = int(s.money * 0.1)
+		s.money -= fee
+		s.heat = 0.0
+		s.changed.emit()
+		s.say("FLATLINED. Patched up at the clinic: -£%d" % fee)
+	flatlined.emit()
+
+
+func _respawn() -> void:
+	knocked_out = false
+	health = MAX_HEALTH
+	armour = maxf(armour, 25.0)
+	_visual.rotation.x = 0.0
+	_visual.position.y = 0.0
+	if respawn_point != Vector3.INF:
+		global_position = respawn_point
+		reset_physics_interpolation()
+
+
+## V / FOCUS: slow the world (not while the weapon wheel is up).
+func toggle_focus() -> void:
+	set_focus(not focus_on)
+
+
+func set_focus(on: bool) -> void:
+	if on and (focus < FOCUS_MIN or knocked_out):
+		return
+	if on == focus_on:
+		return
+	focus_on = on
+	if weapons == null or not weapons.wheel_open:
+		Engine.time_scale = FOCUS_SCALE if on else 1.0
+
+
+func _process(delta: float) -> void:
+	var real_dt := delta / maxf(Engine.time_scale, 0.01)
+	if focus_on:
+		focus = maxf(0.0, focus - FOCUS_DRAIN * real_dt)
+		if focus <= 0.0:
+			set_focus(false)
+	else:
+		focus = minf(1.0, focus + FOCUS_REFILL * real_dt)
+	_since_hit += real_dt
+	if _since_hit > REGEN_DELAY and health < REGEN_TO and not knocked_out:
+		health = minf(REGEN_TO, health + 8.0 * real_dt)
+	if knocked_out:
+		_respawn_t -= real_dt
+		if _respawn_t <= 0.0:
+			_respawn()
 
 
 func _build_body() -> void:
@@ -133,7 +259,9 @@ func exit_vehicle() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if vehicle == null and event.is_action_pressed("crouch"):
+	if event.is_action_pressed("focus"):
+		toggle_focus()
+	elif vehicle == null and event.is_action_pressed("crouch") and not knocked_out:
 		crouch_or_cover()
 
 
@@ -232,6 +360,11 @@ func _physics_process(delta: float) -> void:
 		# Ride along inside the car (keeps the camera and hacking with you).
 		global_position = vehicle.global_position + Vector3.UP * 0.3
 		return
+	if respawn_point == Vector3.INF:
+		respawn_point = global_position
+	if knocked_out:
+		velocity = Vector3.ZERO
+		return
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var fwd := Vector3.FORWARD
 	var right := Vector3.RIGHT
@@ -253,6 +386,8 @@ func _physics_process(delta: float) -> void:
 	if in_cover:
 		wish = _cover_move(wish, delta)
 		speed = COVER_SPEED
+	if focus_on:
+		speed *= 1.6      # you move closer to normal speed while the world crawls
 
 	var horizontal := Vector3(velocity.x, 0, velocity.z)
 	horizontal = horizontal.move_toward(wish * speed, accel * delta)

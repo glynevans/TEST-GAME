@@ -14,6 +14,8 @@ const KEYS := {
 	"hack_next": [KEY_T],
 	"target_next": [KEY_TAB],     # lock-on mode: next target
 	"aim_mode": [KEY_L],          # switch cursor aim / lock-on
+	"gadget_next": [KEY_9],       # taser / paint gun / EMP
+	"focus": [KEY_V],             # special ability: slow time
 	"cam_rotate_left": [KEY_Q],
 	"cam_rotate_right": [KEY_E],
 	"cam_reset": [KEY_HOME],
