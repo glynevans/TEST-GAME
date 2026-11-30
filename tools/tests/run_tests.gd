@@ -182,7 +182,8 @@ func _test_lights_and_chaos() -> void:
 	_check(world.blackout_active() and lit_hidden, "junction box blacks out windows and lamps")
 	_check(not box.can_hack(), "can't stack blackouts")
 	world._blackout_left = 0.000001
-	await _frames(3)
+	for i in 3:
+		await process_frame     # the countdown runs in _process, not physics
 	_check(world._lit_meshes[0].visible, "power comes back after the blackout")
 
 	var hydrant: Node3D = _nodes_with_script("res://scripts/devices/hydrant.gd")[0]
@@ -516,7 +517,8 @@ func _test_building_systems() -> void:
 	world.blackout(5.0)
 	_check(not b.powered and (pc_like.is_empty() or not pc_like[0].can_hack()), "a street blackout kills appliances inside")
 	world._blackout_left = 0.000001
-	await _frames(3)
+	for i in 3:
+		await process_frame     # the countdown runs in _process, not physics
 	_check(b.powered, "power back after the blackout")
 	node.queue_free()
 
@@ -722,7 +724,8 @@ func _test_destruction() -> void:
 	_check(session.heat > heat, "breaking windows of an occupied building adds heat")
 	world.blackout(2.0)
 	world._blackout_left = 0.000001
-	await _frames(3)
+	for i in 3:
+		await process_frame     # the countdown runs in _process, not physics
 	_check(lit_row.records[entry[1]] == null, "a broken window stays dark after the blackout")
 
 	# Props.
