@@ -89,10 +89,12 @@ func _ready() -> void:
 	_tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	mat.vertex_color_use_as_albedo = true
 	_tracer.material_override = mat
 	add_child(_tracer)
-	_flash = StyleKit.box(Vector3(0.35, 0.35, 0.35), Color("ffe08a"), 1.0, false)
+	_flash = StyleKit.box(Vector3(0.1, 0.1, 0.7), Color("fff6d0"), 1.0, false)
 	_flash.top_level = true
 	_flash.visible = false
 	add_child(_flash)
@@ -534,8 +536,13 @@ func fire(at := Vector3.INF) -> bool:
 				_hit_scan(from, dir.rotated(Vector3.UP, a), w, w.dmg)
 	bloom = minf(bloom + w.kick, 3.0)
 	if w.kind == "bullet":
-		_flash.global_position = from + flat * 0.9
-		_flash_left = 0.05
+		_flash.global_position = from + flat * 0.55
+		if flat.length() > 0.01:
+			_flash.look_at(from + flat * 4.0, Vector3.UP)
+		_flash_left = 0.04
+		var world := _player.get_parent() as Node3D
+		if world:
+			Fx.muzzle(world, from + flat * 0.45, flat, int(w.get("pellets", 1)) > 1)
 		Fx.debris(get_parent(), _player.global_position + Vector3.UP * 1.1 + flat.cross(Vector3.UP) * 0.3,
 			Color("d4a017"), 1, 0.06, 2.5)   # shell casing
 		var rig = _player.get("_rig")
@@ -593,7 +600,7 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 				var h := hit_target.get_parent().find_children("*", "Hackable", false, false)
 				for hk in h:
 					hk.add_to_group("tagged")
-				Fx.sparks(hit_target.get_parent(), Vector3.UP, Color("ff5d8f"))
+				Fx.sparks(hit_target.get_parent(), Vector3.UP, Color("ff5d8f"), 14)
 				var s := Session.of(self)
 				if s:
 					s.say("Tagged: hack it from anywhere")
@@ -601,8 +608,27 @@ func _hit_scan(from: Vector3, dir: Vector3, w: Dictionary, dmg: float) -> void:
 				hit_target.take(0.0, w.kind, from)
 			_:
 				hit_target.take(dmg, "bullet", from)
+	if w.kind == "bullet":
+		var world := _player.get_parent() as Node3D
+		if world:
+			Fx.impact(world, end, int(w.get("pellets", 1)) <= 1)
+	elif w.kind == "taser":
+		var world2 := _player.get_parent() as Node3D
+		if world2:
+			Fx.sparks(world2, end, Color("7fe7ff"), 12)
 	if w.kind != "melee":
-		_tracer_lines.append([from, end, 0.06, Color(1.0, 0.9, 0.55)])
+		var col := Color(1.0, 0.94, 0.7)
+		var life := 0.07
+		if current == "shotgun":
+			col = Color(1.0, 0.62, 0.28)
+			life = 0.05
+		elif current == "smg":
+			col = Color(1.0, 0.97, 0.82)
+			life = 0.045
+		elif current == "taser":
+			col = Color(0.45, 0.9, 1.0)
+			life = 0.12
+		_tracer_lines.append([from, end, life, col, life])
 
 
 func _draw_lines(delta: float) -> void:
@@ -615,10 +641,27 @@ func _draw_lines(delta: float) -> void:
 		return
 	_tracer_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
 	for t in _tracer_lines:
-		_tracer_mesh.surface_set_color(t[3])
-		_tracer_mesh.surface_add_vertex(t[0])
-		_tracer_mesh.surface_set_color(t[3])
-		_tracer_mesh.surface_add_vertex(t[1])
+		var life: float = t[2]
+		var maxl: float = t[4] if t.size() > 4 else 0.06
+		var fade := clampf(life / maxf(maxl, 0.001), 0.0, 1.0)
+		var col: Color = t[3]
+		col.a = fade
+		var a: Vector3 = t[0]
+		var b: Vector3 = t[1]
+		var side := (b - a).cross(Vector3.UP)
+		if side.length() > 0.001:
+			side = side.normalized() * 0.025
+		else:
+			side = Vector3.ZERO
+		_tracer_mesh.surface_set_color(col)
+		_tracer_mesh.surface_add_vertex(a)
+		_tracer_mesh.surface_set_color(Color(col.r, col.g, col.b, fade * 0.25))
+		_tracer_mesh.surface_add_vertex(b)
+		var hot := Color(1.0, 1.0, 0.95, fade)
+		_tracer_mesh.surface_set_color(hot)
+		_tracer_mesh.surface_add_vertex(a + side)
+		_tracer_mesh.surface_set_color(Color(hot.r, hot.g, hot.b, fade * 0.2))
+		_tracer_mesh.surface_add_vertex(b + side)
 	if laser:
 		# Laser sight while aiming steadily.
 		var from := _muzzle()

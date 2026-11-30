@@ -29,6 +29,21 @@ func _init() -> void:
 		var parts := pick.split(":")
 		var style := parts[0]
 		var street := parts[1] if parts.size() > 1 else ""
+		if style == "fx":
+			# Traffic (headlights, tail lights) plus an explosion going off.
+			var car: Node3D = world.get_tree().get_nodes_in_group("cars")[0]
+			player.global_position = car.global_position + Vector3(4, 0.2, 4)
+			rig.target_zoom = 16.0
+			rig.snap_to(deg_to_rad(45.0), deg_to_rad(-40.0))
+			for i in 20:
+				await process_frame
+			Fx.explosion(world, car.global_position + Vector3(6, 0.5, -3))
+			for i in 8:
+				await process_frame
+			var shot := root.get_texture().get_image()
+			shot.save_png(out_dir.path_join("fx.png"))
+			print("saved ", out_dir.path_join("fx.png"))
+			continue
 		if style == "player":
 			# Middle of Camden Road, looking along it, traffic hidden.
 			world.traffic_root.visible = false

@@ -114,6 +114,7 @@ func _build_body() -> void:
 			Vector3(0.35, 0.18, 0.06), Color("ff2a3a"), 0.8)
 	b.flush_to(self, "Body")
 	_add_beam(size)
+	_add_tail(size)
 
 	for x in [-1.0, 1.0]:
 		for z in [-1.0, 1.0]:
@@ -124,9 +125,10 @@ func _build_body() -> void:
 
 
 static var _beam_mat: ShaderMaterial
+static var _tail_mat: ShaderMaterial
 
 
-## Headlight beam: a soft additive cone painted on the road ahead.
+## Headlight beam: warm pool on the road, with a thin cool edge.
 func _add_beam(size: Vector3) -> void:
 	if _beam_mat == null:
 		var sh := Shader.new()
@@ -134,24 +136,60 @@ func _add_beam(size: Vector3) -> void:
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 void fragment() {
-	float along = 1.0 - UV.y;              // 0 at the car, 1 at the far end
-	float width = mix(0.18, 0.5, along);
+	float along = 1.0 - UV.y;
+	float width = mix(0.1, 0.4, along);
 	float across = abs(UV.x - 0.5);
-	float f = (1.0 - smoothstep(width * 0.6, width, across)) * (1.0 - along) * smoothstep(0.0, 0.12, along);
-	ALBEDO = vec3(1.0, 0.92, 0.7) * f * 0.55;
+	float body = (1.0 - smoothstep(width * 0.45, width * 0.9, across)) * (1.0 - along * 0.82) * smoothstep(0.0, 0.08, along);
+	float edge = smoothstep(width * 0.72, width * 0.88, across) * (1.0 - smoothstep(width * 0.88, width, across));
+	edge *= (1.0 - along) * smoothstep(0.0, 0.15, along);
+	vec3 warm = vec3(1.0, 0.93, 0.78) * body * 0.34;
+	vec3 line = vec3(0.55, 0.92, 1.0) * edge * 0.42;
+	ALBEDO = warm + line;
 }
 """
 		_beam_mat = ShaderMaterial.new()
 		_beam_mat.shader = sh
 	var quad := PlaneMesh.new()
-	quad.size = Vector2(size.x * 2.6, 10.0)
+	quad.size = Vector2(size.x * 2.4, 11.0)
 	var beam := MeshInstance3D.new()
 	beam.name = "Beam"
 	beam.mesh = quad
 	beam.material_override = _beam_mat
 	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	beam.position = Vector3(0, 0.08, -size.z * 0.5 - 5.0)
+	beam.position = Vector3(0, 0.08, -size.z * 0.5 - 5.4)
 	add_child(beam)
+
+
+## Tail lights: a short red wash and a faint cool hairline. Easy to miss in daylight.
+func _add_tail(size: Vector3) -> void:
+	if _tail_mat == null:
+		var sh := Shader.new()
+		sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+void fragment() {
+	float along = UV.y;
+	float width = mix(0.16, 0.34, along);
+	float across = abs(UV.x - 0.5);
+	float body = (1.0 - smoothstep(width * 0.4, width, across)) * (1.0 - along) * smoothstep(0.0, 0.1, along);
+	float edge = smoothstep(width * 0.78, width * 0.92, across) * (1.0 - smoothstep(width * 0.92, width, across));
+	edge *= (1.0 - along) * 0.7;
+	vec3 red = vec3(1.0, 0.16, 0.22) * body * 0.26;
+	vec3 line = vec3(1.0, 0.55, 0.7) * edge * 0.22;
+	ALBEDO = red + line;
+}
+"""
+		_tail_mat = ShaderMaterial.new()
+		_tail_mat.shader = sh
+	var quad := PlaneMesh.new()
+	quad.size = Vector2(size.x * 1.35, 4.2)
+	var tail := MeshInstance3D.new()
+	tail.name = "TailGlow"
+	tail.mesh = quad
+	tail.material_override = _tail_mat
+	tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tail.position = Vector3(0, 0.07, size.z * 0.5 + 2.0)
+	add_child(tail)
 
 
 ## Put the car on the nearest lane to `pos`. Returns false if no lane found.
@@ -241,6 +279,9 @@ func on_destroyed(_kind: String, _from: Vector3) -> void:
 	var beam := get_node_or_null("Beam")
 	if beam:
 		beam.visible = false
+	var tail := get_node_or_null("TailGlow")
+	if tail:
+		tail.visible = false
 	_set_hazards(false)
 	agent.unassign_lane()
 	var body := get_node_or_null("Body") as MeshInstance3D

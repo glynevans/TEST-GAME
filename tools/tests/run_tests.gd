@@ -707,7 +707,11 @@ func _test_destruction() -> void:
 		Fx.explosion(world, Vector3(i, 1, 0))
 	await _frames(3)
 	_check(pool.live_count() <= pool.cap, "debris never exceeds the cap (%d/%d)" % [pool.live_count(), pool.cap])
-	_check(world.get_child_count() <= nodes_before + 12 * 2, "explosions don't pile up debris nodes")
+	# A layered explosion is 5 short-lived emitters (core, fire, smoke,
+	# sparks, shock ring) that free themselves; debris goes to the pool.
+	_check(world.get_child_count() <= nodes_before + 12 * 6, "explosions don't pile up debris nodes (%d new)" % (world.get_child_count() - nodes_before))
+	await _seconds(6.0)    # the smoke lingers longest (~4.5 s)
+	_check(world.get_child_count() <= nodes_before + 12, "explosion effects clear themselves away (%d left)" % (world.get_child_count() - nodes_before))
 
 	# Craters.
 	var b := _first(func(x): return x.floors > 2 and x.craters.is_empty())
