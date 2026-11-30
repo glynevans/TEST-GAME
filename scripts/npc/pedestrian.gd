@@ -1,14 +1,15 @@
 extends Node3D
-## A pedestrian strolling round the block's pavements. Deliberately simple
+## A pedestrian strolling along a street's pavement, turning round at the end. Deliberately simple
 ## (no navmesh, no physics) so dozens stay cheap in a browser.
 ## Hacks: skim their phone for cash, or blast a ringtone to make them bolt.
 
 const WALK_SPEED := 1.4
 const RUN_SPEED := 5.5
 
-var world: Node          # level script: provides loop_offset / loop_sample
-var s := 0.0             # distance round the loop
-var side := 8.0          # offset from the road centreline (+ outer, - inner)
+var world: Node          # the level
+var path: StreetMap.StreetPath   # the street whose pavement they walk
+var s := 0.0             # distance along the street
+var side := 8.0          # offset from the road centre line (+ left of travel)
 var direction := 1.0
 var skimmed := false
 var _panic_left := 0.0
@@ -122,7 +123,7 @@ func panic_from(source: Vector3, radius: float) -> void:
 	if source.distance_to(global_position) > radius:
 		return
 	_panic_left = randf_range(4.0, 6.0)
-	var tangent: Vector3 = world.loop_sample(s)[1]
+	var tangent: Vector3 = path.sample(s)[1]
 	direction = 1.0 if (global_position - source).dot(tangent) >= 0.0 else -1.0
 	_alert.visible = true
 
@@ -132,11 +133,11 @@ func is_panicking() -> bool:
 
 
 func _forward() -> Vector3:
-	return (world.loop_sample(s)[1] as Vector3) * direction
+	return (path.sample(s)[1] as Vector3) * direction
 
 
 func _process(delta: float) -> void:
-	if world == null:
+	if world == null or path == null:
 		return
 	if _down_left > 0.0:
 		_down_left -= delta
@@ -154,7 +155,10 @@ func _process(delta: float) -> void:
 		if _panic_left <= 0.0:
 			_alert.visible = false
 	s += speed * direction * delta
-	global_position = world.loop_offset(s, side)
+	if s < 0.0 or s > path.length:
+		s = clampf(s, 0.0, path.length)
+		direction = -direction          # end of the street: turn round
+	global_position = path.offset(s, side)
 	var fwd := _forward()
 	_visual.rotation.y = atan2(-fwd.x, -fwd.z)
 	_t += delta * speed * 4.0

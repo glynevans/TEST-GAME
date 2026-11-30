@@ -132,3 +132,19 @@ Full plan: [STAGE3.md](STAGE3.md).
 ## How to check work
 - `godot --headless --path . --script res://tools/tests/run_tests.gd` (logic tests)
 - `godot --path . --script res://tools/capture_screens.gd` (screenshots in `logs/screens`)
+
+## Real map: N7 0HR (done)
+
+The level is now the real streets round N7 0HR (Camden Road, York Way,
+Brecknock Road, Hilldrop Crescent, Camden Park Road, Rowstock Gardens...),
+a 300 m square from OpenStreetMap. Map data (c) OpenStreetMap contributors,
+ODbL; the credit is shown under the minimap.
+
+- `tools/osm_to_map.py` turns an Overpass export into `data/n7_map.json`:
+  road centre lines with widths, building footprints as oriented boxes that
+  face their street and keep a pavement clear, parks and playgrounds.
+- `StreetMap` loads it and builds a drive-on-the-left lane network joined
+  at junctions; `LaneFollower` replaces the road plugin's agent for traffic.
+- Pedestrians walk real pavements; main-road ground floors are shops, side
+  streets are homes; lamps, trees, bins and crossings follow the kerbs.
+- Shopfronts, devices and people are still invented from the seed.

@@ -245,6 +245,31 @@ class Builder:
 				uv2.append(Vector2(push.z, flag))
 			indices.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
 
+	## A flat polygon facing up at height `y` (parks, playgrounds), xz points.
+	func polygon(points: PackedVector2Array, y: float, tint: Color, tile := 0) -> void:
+		var tris := Geometry2D.triangulate_polygon(points)
+		if tris.is_empty():
+			return
+		var c := tint.srgb_to_linear()
+		c.a = 0.0
+		var flag := float(tile) + 0.5
+		var base := verts.size()
+		for p in points:
+			verts.append(Vector3(p.x, y, p.y))
+			normals.append(Vector3.UP)
+			colors.append(c)
+			uv.append(Vector2.ZERO)
+			uv2.append(Vector2(0.0, flag))
+		for i in range(0, tris.size(), 3):
+			var a := verts[base + tris[i]]
+			var b := verts[base + tris[i + 1]]
+			var d := verts[base + tris[i + 2]]
+			# Same winding as the box faces: (b - a) x (c - a) points down.
+			if (b - a).cross(d - a).y < 0.0:
+				indices.append_array([base + tris[i], base + tris[i + 1], base + tris[i + 2]])
+			else:
+				indices.append_array([base + tris[i], base + tris[i + 2], base + tris[i + 1]])
+
 	func is_empty() -> bool:
 		return verts.is_empty()
 

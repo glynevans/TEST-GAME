@@ -40,7 +40,7 @@ var _shown_money := 0.0
 var _pop_left := 0.0
 var _star_flash := 0.0
 var _last_heat := 0.0
-var _road_points: PackedVector2Array
+var _roads: Array = []          # [PackedVector2Array xz, width] per street
 var _hit_flash := 0.0
 var _hurt_flash := 0.0
 ## Bold slanted display face for cash and ammo, sharp caps for place names.
@@ -189,12 +189,12 @@ func bind(world: Node) -> void:
 		world.player.hurt.connect(func(_a: float): _hurt_flash = 0.5)
 	if not _touch:
 		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN   # we draw our own crosshair
-	# Pre-sample the road loop for the minimap.
-	var n := 96
-	for i in n:
-		var p: Vector3 = world.loop_sample(world.loop_length() * i / n)[0]
-		_road_points.append(Vector2(p.x, p.z))
-	_road_points.append(_road_points[0])
+	# Every street on the map, for the minimap.
+	for r: StreetMap.StreetPath in world.map.roads:
+		var line := PackedVector2Array()
+		for p in r.pts:
+			line.append(Vector2(p.x, p.z))
+		_roads.append([line, r.width])
 
 
 func push_message(text: String) -> void:
@@ -424,11 +424,11 @@ func _draw_place() -> void:
 	var size := _draw.get_rect().size
 	if _touch:
 		_text(_caps, Vector2(0, size.y - 46), place[0], 22, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER, size.x)
-		_text(_caps, Vector2(0, size.y - 24), place[1] + "   NW1", 13, Color(1, 1, 1, a * 0.75), HORIZONTAL_ALIGNMENT_CENTER, size.x)
+		_text(_caps, Vector2(0, size.y - 24), place[1], 13, Color(1, 1, 1, a * 0.75), HORIZONTAL_ALIGNMENT_CENTER, size.x)
 		return
 	var right := size.x - 36.0
 	_text(_caps, Vector2(right - 600, size.y - 62), place[0], 30, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_RIGHT, 600, 3.0)
-	_text(_caps, Vector2(right - 600, size.y - 36), place[1] + "   NW1", 16, Color(1, 1, 1, a * 0.75), HORIZONTAL_ALIGNMENT_RIGHT, 600)
+	_text(_caps, Vector2(right - 600, size.y - 36), place[1], 16, Color(1, 1, 1, a * 0.75), HORIZONTAL_ALIGNMENT_RIGHT, 600)
 
 
 ## Driving: speed in mph and the boost bar, above the street name.
@@ -496,13 +496,17 @@ func _draw_minimap() -> void:
 			if part.size() >= 3 and not Geometry2D.triangulate_polygon(part).is_empty():
 				_draw.draw_colored_polygon(part, col)
 	# Streets: a light kerb line under a darker road.
-	var road := PackedVector2Array()
-	for q: Vector2 in _road_points:
-		road.append(_to_map(q, me, yaw, centre, scale))
-	var road_w := 10.0 * scale
-	for part: PackedVector2Array in Geometry2D.intersect_polyline_with_polygon(road, clip):
-		_draw.draw_polyline(part, Color(0.78, 0.8, 0.86), road_w + 3.0)
-		_draw.draw_polyline(part, Color(0.42, 0.45, 0.52), road_w)
+	var parts := []
+	for entry: Array in _roads:
+		var road := PackedVector2Array()
+		for q: Vector2 in entry[0]:
+			road.append(_to_map(q, me, yaw, centre, scale))
+		for part: PackedVector2Array in Geometry2D.intersect_polyline_with_polygon(road, clip):
+			parts.append([part, maxf(entry[1] * scale, 2.0)])
+	for e: Array in parts:
+		_draw.draw_polyline(e[0], Color(0.78, 0.8, 0.86), e[1] + 3.0)
+	for e: Array in parts:
+		_draw.draw_polyline(e[0], Color(0.42, 0.45, 0.52), e[1])
 	# Blips: cars (inside only); money, junctions and alarms stick to the
 	# edge when they're off the map, GPS style.
 	for n in get_tree().get_nodes_in_group("cars"):
@@ -586,6 +590,9 @@ func _draw_status_bars() -> void:
 	y += BAR_H + BAR_GAP
 	_seg_bar(Rect2(rect.position.x, y, rect.size.x, BAR_H), p.armour / p.MAX_ARMOUR, ARMOUR_BLUE, 10)
 	y += BAR_H + BAR_GAP
+	# Map data credit (OpenStreetMap's licence asks for it).
+	_draw.draw_string(_caps, Vector2(rect.position.x, y + BAR_H + 14.0), "MAP © OPENSTREETMAP CONTRIBUTORS",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1, 1, 1, 0.45))
 	var focus_col := FOCUS_YELLOW if not p.focus_on else Color(FOCUS_YELLOW.lightened(0.3), pulse)
 	_seg_bar(Rect2(rect.position.x, y, rect.size.x, BAR_H), p.focus, focus_col, 10)
 

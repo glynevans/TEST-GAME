@@ -23,7 +23,7 @@ const HAZARD := Vector3(0.35, 0.22, 0.1)
 @export var brake := 16.0
 
 var speed := 0.0
-var agent: RoadLaneAgent
+var agent: LaneFollower
 var length := 4.2
 var mode := Mode.DRIVE
 var tint := Color.WHITE
@@ -44,8 +44,9 @@ func _ready() -> void:
 	add_to_group("blockers")
 	sync_to_physics = false
 	_build_body()
-	agent = RoadLaneAgent.new()
-	agent.name = "RoadLaneAgent"
+	agent = LaneFollower.new()
+	agent.name = "LaneFollower"
+	agent.rng.seed = hash(name) + get_instance_id()
 	add_child(agent)
 
 	damage = Damageable.new()
@@ -289,23 +290,13 @@ func _eject_driver() -> void:
 		return
 	var ped: Node3D = PedScript.new()
 	ped.world = world
-	ped.s = _nearest_loop_s(world)
-	ped.side = (world.FRONT - 1.6) * (1.0 if world.loop_offset(ped.s, 1.0).distance_to(global_position) < world.loop_offset(ped.s, -1.0).distance_to(global_position) else -1.0)
+	var hit: Array = world.map.nearest_road(global_position)
+	var road: StreetMap.StreetPath = hit[0]
+	ped.path = road
+	ped.s = hit[1]
+	ped.side = (road.width * 0.5 + StreetMap.PAVEMENT_WALK) * (1.0 if hit[2] >= 0.0 else -1.0)
 	world.add_child(ped)
 	ped.panic_from(global_position, 99.0)
-
-
-func _nearest_loop_s(world: Node) -> float:
-	var best := 0.0
-	var best_d := INF
-	var s := 0.0
-	while s < world.loop_length():
-		var d: float = world.loop_sample(s)[0].distance_to(global_position)
-		if d < best_d:
-			best_d = d
-			best = s
-		s += 2.0
-	return best
 
 
 func forward() -> Vector3:
@@ -545,8 +536,7 @@ func _update_offroad() -> void:
 	if world == null:
 		return
 	var was := _offroad
-	var side := _nearest_loop_offset(world)
-	_offroad = absf(side) > world.ROAD_HALF + 0.3
+	_offroad = not world.map.on_road(global_position, 0.3)
 	if _offroad != was and absf(speed) > 4.0:
 		vel *= 0.85
 		var body := get_node_or_null("Body") as Node3D
@@ -557,27 +547,6 @@ func _update_offroad() -> void:
 		world.camera_rig.shake(0.15)
 
 
-## Signed distance from the road centreline (cheap local search).
-func _nearest_loop_offset(world: Node) -> float:
-	var best := 1e9
-	var best_side := 0.0
-	var s := _loop_s_hint - 8.0
-	while s < _loop_s_hint + 8.0:
-		var sample: Array = world.loop_sample(s)
-		var d: float = (sample[0] as Vector3).distance_to(global_position)
-		if d < best:
-			best = d
-			_loop_best = s
-			best_side = (global_position - sample[0]).dot(Vector3.UP.cross(sample[1]).normalized())
-		s += 1.0
-	if best > 12.0:
-		_loop_s_hint = _nearest_loop_s(world)
-		return best_side
-	_loop_s_hint = _loop_best
-	return best_side
-
-var _loop_s_hint := 0.0
-var _loop_best := 0.0
 
 
 ## Skid marks while sliding, and chaos points for a long drift.

@@ -1,7 +1,9 @@
 extends Node3D
-## One block of Camden, built from code from a fixed seed.
-## A one-way RoadGenerator loop runs round painted shopfronts with a market
-## yard in the middle. Hackable devices are scattered through it.
+## The streets round N7 0HR in Camden (Camden Road, York Way, Brecknock
+## Road, Hilldrop Crescent...), built from OpenStreetMap data (see StreetMap
+## and tools/osm_to_map.py; map data (c) OpenStreetMap contributors, ODbL).
+## Real road lines and building footprints; the shopfronts, devices and
+## people on them are made up from a fixed seed.
 ##
 ## Web/phone budget: static scenery is merged into one mesh per row (plus a
 ## separate "lit" mesh per row that the blackout hides), so the whole block
@@ -29,15 +31,8 @@ const MAX_WALL_MARKS := 6
 const SLAB := 1.0          # wall thickness that craters can dent into
 const DENT := 0.8          # deepest dent (never through the slab)
 
-## Loop centreline: a rounded rectangle, half-size A x B, corner radius R.
-const A := 58.0
-const B := 36.0
-const R := 16.0
-const LANE_WIDTH := 4.0
-const SHOULDER := 1.0
-const ROAD_HALF := LANE_WIDTH + SHOULDER          # two lanes, one way
-const PAVEMENT := 5.0
-const FRONT := ROAD_HALF + PAVEMENT                 # building line from centreline
+## Kerb height look and how far props stand from the road edge.
+const KERB_OUT := 0.7
 
 
 @export var world_seed := 1975
@@ -47,8 +42,8 @@ const FRONT := ROAD_HALF + PAVEMENT                 # building line from centrel
 var rng := RandomNumberGenerator.new()
 var low_spec := false
 var session: Session
-var road_manager: RoadManager
-var road_container: RoadContainer
+## The real street layout (roads, lanes, footprints).
+var map: StreetMap
 var traffic_root: Node3D
 var player: CharacterBody3D
 var camera_rig: IsoCameraRig
@@ -61,8 +56,6 @@ var _alarms := {}     # building index -> [Label3D, seconds left]
 var lights: Array[Node3D] = []
 ## Every building on the block, in build order (see BuildingData).
 var buildings: Array[BuildingData] = []
-## +1 if AI lanes run in the direction of increasing loop distance, else -1.
-var traffic_sign := 1.0
 
 var _env: Environment
 var _sun: DirectionalLight3D
@@ -72,6 +65,12 @@ var _street := StyleKit.Builder.new()           # kerbs, paint (no x-ray)
 var _props := StyleKit.Builder.new()            # poles, trunks, stall counters
 var _dirty_rows := {}                            # RowMesh -> true, rebuilt one per frame
 var _phone_boxes := 0
+var _readers := 0
+
+
+func _exit_tree() -> void:
+	if map:
+		map.release()
 
 
 func _enter_tree() -> void:
@@ -94,20 +93,17 @@ func _ready() -> void:
 	var skids := SkidMarks.new()
 	skids.name = "SkidMarks"
 	add_child(skids)
+	map = StreetMap.load_default()
+	traffic_root = Node3D.new()
+	traffic_root.name = "Traffic"
+	add_child(traffic_root)
 	_build_environment()
 	_build_ground()
-	_build_road()
-	_build_road_paint()
+	_build_streets()
 	_build_buildings()
-	_build_market()
-	_build_bridge()
 	_build_street_props()
 	_build_devices()
 	_build_player_and_camera()
-	# RoadGenerator finishes lane setup over the next frames.
-	await get_tree().process_frame
-	await get_tree().physics_frame
-	_detect_traffic_direction()
 	_build_traffic_lights()
 	_street.flush_to(self, "StreetPaint")
 	_props.flush_to(self, "Props")
@@ -133,76 +129,31 @@ func _ready() -> void:
 
 
 # --------------------------------------------------------------------------
-# Loop geometry
+# The map
 # --------------------------------------------------------------------------
 
-func loop_length() -> float:
-	return 4.0 * (A - R) + 4.0 * (B - R) + TAU * R
-
-
-## Position and travel tangent at distance s along the loop.
-func loop_sample(s: float) -> Array[Vector3]:
-	s = fposmod(s, loop_length())
-	var lx := 2.0 * (A - R)
-	var lz := 2.0 * (B - R)
-	var arc := PI * 0.5 * R
-	var segments := [
-		["line", Vector3(-(A - R), 0, -B), Vector3.RIGHT, lx],
-		["arc", Vector3(A - R, 0, -(B - R)), -PI * 0.5, arc],
-		["line", Vector3(A, 0, -(B - R)), Vector3.BACK, lz],
-		["arc", Vector3(A - R, 0, B - R), 0.0, arc],
-		["line", Vector3(A - R, 0, B), Vector3.LEFT, lx],
-		["arc", Vector3(-(A - R), 0, B - R), PI * 0.5, arc],
-		["line", Vector3(-A, 0, B - R), Vector3.FORWARD, lz],
-		["arc", Vector3(-(A - R), 0, -(B - R)), PI, arc],
-	]
-	for seg: Array in segments:
-		var seg_len: float = seg[3]
-		if s <= seg_len:
-			if seg[0] == "line":
-				var dir: Vector3 = seg[2]
-				return [seg[1] + dir * s, dir]
-			var angle: float = seg[2] + s / R
-			var centre: Vector3 = seg[1]
-			return [centre + Vector3(cos(angle), 0, sin(angle)) * R, Vector3(-sin(angle), 0, cos(angle))]
-		s -= seg_len
-	return [Vector3(-(A - R), 0, -B), Vector3.RIGHT]
-
-
-## Offset sideways from the centreline. +side = outer edge of the loop.
-func loop_offset(s: float, side: float) -> Vector3:
-	var sample := loop_sample(s)
-	return sample[0] + Vector3.UP.cross(sample[1]).normalized() * side
-
-
-## Street and district for the HUD's location readout: [street, district].
-const PLACE_NAMES := [
-	["CAMDEN HIGH STREET", "CAMDEN TOWN"],
-	["PARKWAY", "CAMDEN TOWN"],
-	["CHALK FARM ROAD", "CHALK FARM"],
-	["JAMESTOWN ROAD", "CAMDEN LOCK"],
-]
-
-
+## [street, district] for the HUD.
 func place_name(pos: Vector3) -> Array:
-	if absf(pos.x) < A - ROAD_HALF - 1.0 and absf(pos.z) < B - ROAD_HALF - 1.0:
-		return ["CAMDEN MARKET", "CAMDEN LOCK"]
-	var nx := pos.x / A
-	var nz := pos.z / B
-	if absf(nz) >= absf(nx):
-		return PLACE_NAMES[0] if nz < 0.0 else PLACE_NAMES[2]
-	return PLACE_NAMES[1] if nx > 0.0 else PLACE_NAMES[3]
+	return map.place_name(pos)
 
 
-func _loop_key_distances() -> Array[float]:
-	var out: Array[float] = []
-	var cursor := 0.0
-	var arc := PI * 0.5 * R
-	for length in [2.0 * (A - R), arc, 2.0 * (B - R), arc, 2.0 * (A - R), arc, 2.0 * (B - R), arc]:
-		out.append(cursor)
-		out.append(cursor + length * 0.5)
-		cursor += length
-	return out
+## The map is a square this far each way from the origin (N7 0HR).
+func map_half() -> float:
+	return map.half
+
+
+## A pavement spot `out` metres beyond the kerb of `road` at distance `s`
+## (+out = left side of the road's direction).
+func pavement_point(road: StreetMap.StreetPath, s: float, side: float, out := StreetMap.PAVEMENT_WALK) -> Vector3:
+	return road.offset(s, signf(side) * (road.width * 0.5 + out))
+
+
+## True if `p` is on some road other than `except` (junction mouths).
+func _on_other_road(p: Vector3, except: StreetMap.StreetPath, margin := 0.0) -> bool:
+	for r in map.roads:
+		if r != except and r.nearest(p).z < r.width * 0.5 + margin:
+			return true
+	return false
 
 
 # --------------------------------------------------------------------------
@@ -620,210 +571,206 @@ func _process(delta: float) -> void:
 
 func _build_ground() -> void:
 	var g := StyleKit.Builder.new()
-	g.box(Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420), StyleKit.color("pavement"), 0.0, false, StyleKit.Tile.PAVING)
+	var span := map.half * 2.0 + 120.0
+	g.box(Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(span, 1, span), StyleKit.color("pavement"), 0.0, false, StyleKit.Tile.PAVING)
+	# Parks, gardens, playgrounds.
+	for a: Dictionary in map.areas:
+		var poly := PackedVector2Array()
+		for q: Array in a.poly:
+			poly.append(Vector2(q[0], q[1]))
+		var tint := Color("3e7d44") if a.kind != "playground" else Color("b05a3c")
+		g.polygon(poly, 0.0, tint)
 	g.flush_to(self, "Ground")
-	StyleKit.collider(self, Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(420, 1, 420))
+	StyleKit.collider(self, Transform3D(Basis(), Vector3(0, -0.53, 0)), Vector3(span, 1, span))
+	# The edge of the map: an invisible wall a little beyond the last houses.
+	var h := map.half + 4.0
+	for k in 4:
+		var along := Vector3(1, 0, 0) if k < 2 else Vector3(0, 0, 1)
+		var at := Vector3(0, 3, h * (1.0 if k % 2 == 0 else -1.0)) if k < 2 else Vector3(h * (1.0 if k % 2 == 0 else -1.0), 3, 0)
+		StyleKit.collider(self, Transform3D(Basis(), at), Vector3(1, 6, 1) + along * (h * 2.0))
 
 
-# --------------------------------------------------------------------------
-# Road + traffic
-# --------------------------------------------------------------------------
-
-func _build_road() -> void:
-	road_manager = RoadManager.new()
-	road_manager.name = "RoadManager"
-	add_child(road_manager)
-
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = StyleKit.color("road")
-	mat.roughness = 1.0
-	mat.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-
-	road_container = RoadContainer.new()
-	road_container.name = "CamdenLoop"
-	road_container.generate_ai_lanes = true
-	road_container.material_resource = mat
-	road_manager.add_child(road_container)
-
-	var points: Array[RoadPoint] = []
-	var dists := _loop_key_distances()
-	for i in dists.size():
-		var sample := loop_sample(dists[i])
-		var rp := RoadPoint.new()
-		rp.name = "RP_%02d" % i
-		var z: Vector3 = sample[1]
-		rp.transform = Transform3D(Basis(Vector3.UP.cross(z).normalized(), Vector3.UP, z), sample[0])
-		rp.traffic_dir = [RoadPoint.LaneDir.FORWARD, RoadPoint.LaneDir.FORWARD]
-		rp.lane_width = LANE_WIDTH
-		rp.shoulder_width_l = SHOULDER
-		rp.shoulder_width_r = SHOULDER
-		rp.gutter_profile = Vector2(0.3, -0.04)
-		rp.alignment = RoadPoint.Alignment.GEOMETRIC
-		road_container.add_child(rp)
-		points.append(rp)
-
-	# Bezier handles: a third of the distance to each neighbour keeps the
-	# straights straight and the quarter-circle corners round.
-	var total := loop_length()
-	for i in points.size():
-		var prev_d := dists[(i - 1 + dists.size()) % dists.size()]
-		var next_d := dists[(i + 1) % dists.size()]
-		points[i].prior_mag = fposmod(dists[i] - prev_d, total) / 3.0
-		points[i].next_mag = fposmod(next_d - dists[i], total) / 3.0
-	for i in points.size():
-		points[i].connect_roadpoint(RoadPoint.PointInit.NEXT, points[(i + 1) % points.size()], RoadPoint.PointInit.PRIOR)
-	road_container.rebuild_segments(true)
-
-	traffic_root = Node3D.new()
-	traffic_root.name = "Traffic"
-	road_manager.add_child(traffic_root)
-
-
-func ai_lanes() -> Array[RoadLane]:
-	var out: Array[RoadLane] = []
-	for n in get_tree().get_nodes_in_group(road_manager.ai_lane_group):
-		if n is RoadLane:
-			out.append(n)
-	return out
-
-
-func _detect_traffic_direction() -> void:
-	var lanes := ai_lanes()
-	if lanes.is_empty():
-		push_warning("No AI lanes were generated")
-		return
-	var lane := lanes[0]
-	var a := lane.to_global(lane.curve.sample_baked(0.0))
-	var b := lane.to_global(lane.curve.sample_baked(1.0))
-	var best_s := 0.0
-	var best_d := INF
-	var s := 0.0
-	while s < loop_length():
-		var d := (loop_sample(s)[0] - a).length()
-		if d < best_d:
-			best_d = d
-			best_s = s
-		s += 1.0
-	traffic_sign = 1.0 if (b - a).dot(loop_sample(best_s)[1]) >= 0.0 else -1.0
+## Tarmac, kerbs and centre lines for every street on the map.
+func _build_streets() -> void:
+	var tarmac := StyleKit.Builder.new()
+	for r in map.roads:
+		var w := r.width
+		for i in r.pts.size() - 1:
+			var a := r.pts[i]
+			var b := r.pts[i + 1]
+			var seg := b - a
+			var L := seg.length()
+			if L < 0.05:
+				continue
+			var basis := Basis.looking_at(seg / L, Vector3.UP)
+			tarmac.box(Transform3D(basis, (a + b) * 0.5), Vector3(w, 0.06, L + 0.05), StyleKit.color("road"), 0.0, false, StyleKit.Tile.ASPHALT)
+			# Bends: a square patch at each joint so the tarmac has no gaps.
+			if i > 0:
+				var prev := (a - r.pts[i - 1]).normalized()
+				var turn := Basis.looking_at((prev + seg / L).normalized() if (prev + seg / L).length() > 0.01 else seg / L, Vector3.UP)
+				tarmac.box(Transform3D(turn, a), Vector3(w, 0.06, w * 0.6), StyleKit.color("road"), 0.0, false, StyleKit.Tile.ASPHALT)
+		# Kerbs and a dashed centre line, except across junction mouths.
+		var step := 2.0
+		var s := step * 0.5
+		var k := 0
+		while s < r.length:
+			var smp := r.sample(s)
+			var basis := Basis.looking_at(smp[1], Vector3.UP)
+			for side in [-1.0, 1.0]:
+				var kp := r.offset(s, side * (w * 0.5 + 0.2))
+				if not _on_other_road(kp, r, 0.3):
+					_street.box(Transform3D(basis, kp + Vector3.UP * 0.08), Vector3(0.45, 0.22, step + 0.1),
+						StyleKit.color("kerb"), 0.0, false, StyleKit.Tile.CONCRETE)
+			if k % 3 == 0 and w >= 7.0 and not r.get_meta("oneway") and not _on_other_road(smp[0], r, -0.5):
+				_street.box(Transform3D(basis, smp[0] + Vector3.UP * 0.04), Vector3(0.18, 0.02, 2.4), StyleKit.color("zebra"), 0.0, false)
+			s += step
+			k += 1
+	tarmac.flush_to(self, "Roads")
 
 
 func _spawn_traffic() -> void:
-	var total := loop_length()
+	# Mostly on the main roads, where London's traffic actually is.
+	var main: Array[StreetMap.Lane] = []
+	var side_streets: Array[StreetMap.Lane] = []
+	for lane in map.lanes:
+		if lane.path.length < 12.0:
+			continue
+		if lane.road.kind in ["trunk", "primary", "tertiary"]:
+			main.append(lane)
+		else:
+			side_streets.append(lane)
 	var kinds: Array[int] = [2, 1, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0]
+	var used := {}
 	for i in car_count:
-		var s := total * float(i) / car_count + rng.randf_range(-3.0, 3.0)
+		var pool := main if (i % 4 != 3 or side_streets.is_empty()) else side_streets
+		var lane: StreetMap.Lane = pool[(i * 7 + rng.randi() % 5) % pool.size()]
+		var at := rng.randf_range(2.0, lane.path.length - 2.0)
+		# Don't stack two cars on one spot.
+		var key := "%d_%d" % [map.lanes.find(lane), int(at / 10.0)]
+		if used.has(key):
+			at = fmod(at + 10.0, lane.path.length)
+		used[key] = true
 		var car := CarScript.new()
 		car.kind = kinds[i % kinds.size()]
 		car.name = "Car_%02d" % i
 		traffic_root.add_child(car)
-		var lane_side := (LANE_WIDTH * 0.5) * (1.0 if i % 2 == 0 else -1.0)
-		if not car.place_on_road(loop_offset(s, lane_side) + Vector3.UP * 0.05):
-			push_warning("Could not place %s on a lane" % car.name)
-			car.queue_free()
+		car.global_position = lane.path.sample(at)[0] + Vector3.UP * 0.05
+		car.agent.assign_lane(lane, at)
+		car.global_position = car.agent.move_along_lane(0.0)
+		car.call("_face_along_lane")
+		car.reset_physics_interpolation()
 
 
 func _spawn_pedestrians() -> void:
-	var total := loop_length()
+	var walks := map.walk_roads()
 	for i in pedestrian_count:
+		var road: StreetMap.StreetPath = walks[(i * 5 + rng.randi() % 3) % walks.size()]
 		var ped := PedScript.new()
 		ped.name = "Ped_%02d" % i
 		ped.world = self
-		ped.s = total * float(i) / pedestrian_count + rng.randf_range(0.0, 8.0)
-		ped.side = (FRONT - 1.6) * (1.0 if i % 2 == 0 else -1.0)
+		ped.path = road
+		ped.s = rng.randf_range(0.0, road.length)
+		ped.side = (road.width * 0.5 + StreetMap.PAVEMENT_WALK) * (1.0 if i % 2 == 0 else -1.0)
 		ped.direction = 1.0 if rng.randf() < 0.5 else -1.0
 		add_child(ped)
 
 
+## Pedestrian crossing lights on the main roads, a little before the big
+## junctions (Camden Road / York Way / Brecknock Road).
 func _build_traffic_lights() -> void:
-	# One crossing on the north straight, one on the south straight.
-	var lx := 2.0 * (A - R)
-	var arc := PI * 0.5 * R
-	var lz := 2.0 * (B - R)
-	for i in 2:
-		var s: float = [lx * 0.3, lx + lz + arc * 2.0 + lx * 0.6][i]
-		var sample := loop_sample(s)
+	var placed: Array[Vector3] = []
+	for lane in map.lanes:
+		if placed.size() >= 8:
+			break
+		if not lane.road.kind in ["trunk", "primary"] or lane.path.length < 25.0:
+			continue
+		var j: Dictionary = map.junctions.get(lane.to_node, {})
+		if j.is_empty() or j.degree < 3:
+			continue
+		var s := lane.path.length - 6.0
+		var smp := lane.path.sample(s)
+		if placed.any(func(q: Vector3) -> bool: return q.distance_to(smp[0]) < 18.0):
+			continue
+		placed.append(smp[0])
+		var road := lane.road
+		var rh := road.nearest(smp[0])
 		var light: Node3D = LightScript.new()
-		light.name = "CrossingLight_%d" % i
-		light.position = loop_offset(s - traffic_sign * 3.0, ROAD_HALF + 1.2)
-		light.rotation.y = atan2(-sample[1].x, -sample[1].z)
+		light.name = "CrossingLight_%d" % lights.size()
+		# On the kerb, on the driver's side (the left).
+		light.position = smp[0] + Vector3.UP.cross(smp[1]).normalized() * (road.width * 0.25 + 1.4)
+		light.rotation.y = atan2(-smp[1].x, -smp[1].z)
 		add_child(light)
-		light.stop_point = loop_offset(s - traffic_sign * 4.0, 0.0)
-		light.stop_dir = sample[1] * traffic_sign
-		light.road_half_width = ROAD_HALF
+		light.stop_point = lane.path.sample(s - 1.5)[0]
+		light.stop_dir = smp[1]
+		light.road_half_width = road.width * 0.25 + 0.5
+		light.set_meta("lane", lane)
+		light.set_meta("stop_s", s - 1.5)
 		lights.append(light)
-		var stripe_basis := Basis.looking_at(sample[1], Vector3.UP)
+		# Bollards on both kerbs at the crossing.
 		for edge in [-1.0, 1.0]:
-			for j in 3:
-				_prop("bollard", loop_offset(s - 2.0 + j * 2.0, (ROAD_HALF + 0.7) * edge), s)
-		for k in range(-4, 5):
-			_street.box(Transform3D(stripe_basis, loop_offset(s, k * 1.1) + Vector3.UP * 0.03),
+			for k in 3:
+				var bs := rh.x - 2.0 + k * 2.0
+				_prop("bollard", road.offset(bs, edge * (road.width * 0.5 + KERB_OUT)), road.sample(bs)[1])
+		# Zebra stripes across the whole road just past the light.
+		var stripe_basis := Basis.looking_at(smp[1], Vector3.UP)
+		var steps := int(road.width / 1.1)
+		for k in range(-steps / 2, steps / 2 + 1):
+			_street.box(Transform3D(stripe_basis, road.offset(rh.x, k * 1.1) + Vector3.UP * 0.04),
 				Vector3(0.55, 0.02, 3.0), StyleKit.color("zebra"), 0.0, false)
 
 
 # --------------------------------------------------------------------------
-# Paint, kerbs and buildings
+# Buildings
 # --------------------------------------------------------------------------
 
-func _build_road_paint() -> void:
-	var total := loop_length()
-	var step := 2.0
-	var s := 0.0
-	var i := 0
-	while s < total:
-		var basis := Basis.looking_at(loop_sample(s + step * 0.5)[1], Vector3.UP)
-		for side in [-1.0, 1.0]:
-			_street.box(Transform3D(basis, loop_offset(s + step * 0.5, side * (ROAD_HALF + 0.2)) + Vector3.UP * 0.08),
-				Vector3(0.45, 0.22, step * 1.4), StyleKit.color("kerb"), 0.0, false, StyleKit.Tile.CONCRETE)
-		if i % 3 == 0:
-			_street.box(Transform3D(basis, loop_offset(s, 0.0) + Vector3.UP * 0.03),
-				Vector3(0.22, 0.02, 2.4), StyleKit.color("zebra"), 0.0, false)
-		s += step
-		i += 1
-
-
+## Every footprint on the map, merged into one mesh (+ lit windows) per
+## 60 m cell so the whole area draws in a few dozen calls.
 func _build_buildings() -> void:
-	var lx := A - R
-	var lz := B - R
-	# Outer rows face inward onto the loop; inner rows face outward.
-	_build_row("OuterN", Vector3(-lx + 3, 0, -B - FRONT), Vector3.RIGHT, Vector3.FORWARD, 2 * lx - 6, 12.0)
-	_build_row("OuterE", Vector3(A + FRONT, 0, -lz + 3), Vector3.BACK, Vector3.RIGHT, 2 * lz - 6, 12.0)
-	_build_row("OuterS", Vector3(lx - 3, 0, B + FRONT), Vector3.LEFT, Vector3.BACK, 2 * lx - 6, 12.0)
-	_build_row("OuterW", Vector3(-A - FRONT, 0, lz - 3), Vector3.FORWARD, Vector3.LEFT, 2 * lz - 6, 12.0)
-	# Inner block. The south side has a gap: the way into the market.
-	_build_row("InnerN", Vector3(-lx, 0, -B + FRONT), Vector3.RIGHT, Vector3.BACK, 2 * lx, 9.0)
-	_build_row("InnerE", Vector3(A - FRONT, 0, -lz), Vector3.BACK, Vector3.LEFT, 2 * lz, 9.0)
-	_build_row("InnerSE", Vector3(lx, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
-	_build_row("InnerSW", Vector3(-7, 0, B - FRONT), Vector3.LEFT, Vector3.FORWARD, lx - 7, 9.0)
-	_build_row("InnerW", Vector3(-A + FRONT, 0, lz), Vector3.FORWARD, Vector3.RIGHT, 2 * lz, 9.0)
+	var cells := {}
+	for d: Dictionary in map.buildings:
+		var c: Array = d.c
+		var key := Vector2i(floori(c[0] / 60.0), floori(c[1] / 60.0))
+		if not cells.has(key):
+			cells[key] = []
+		cells[key].append(d)
+	var keys := cells.keys()
+	keys.sort()
+	for key: Vector2i in keys:
+		var solid := RowMesh.new()
+		var lit := RowMesh.new()
+		var row := Node3D.new()
+		row.name = "Block_%d_%d" % [key.x, key.y]
+		add_child(row)
+		for d: Dictionary in cells[key]:
+			_add_map_building(row, solid, lit, d)
+		solid.flush_to(row, "Buildings", true)
+		var lit_mi := lit.flush_to(row, "LitWindows", true)
+		if lit_mi:
+			_lit_meshes.append(lit_mi)
 
 
-## A row of buildings merged into one mesh (+ one mesh of lit windows).
-## `start` is on the building line, `dir` runs along the row, `out` points
-## away from the road.
-func _build_row(row_name: String, start: Vector3, dir: Vector3, out: Vector3, length: float, depth: float) -> void:
-	var solid := RowMesh.new()
-	var lit := RowMesh.new()
-	var row := Node3D.new()
-	row.name = row_name
-	add_child(row)
-	var x := 0.0
-	while x < length - 3.0:
-		var w := minf(rng.randf_range(6.0, 12.0), length - x)
-		var data := BuildingData.roll(rng, w, depth, rng.randf_range(8.0, 17.0))
-		if data.use == "house":
-			data.height = minf(data.height, 12.0)   # terraces are lower than shops
-			data.floors = BuildingData.floors_for_height(data.height)
-		var centre := start + dir * (x + w * 0.5) + out * (depth * 0.5)
-		data.lot = Transform3D(Basis(Vector3.UP, atan2(out.x, out.z)), centre)
-		data.index = buildings.size()
-		buildings.append(data)
-		_build_building(row, solid, lit, data)
-		x += w
-	solid.flush_to(row, "Buildings", true)
-	var lit_mi := lit.flush_to(row, "LitWindows", true)
-	if lit_mi:
-		_lit_meshes.append(lit_mi)
+func _add_map_building(row: Node3D, solid: RowMesh, lit: RowMesh, d: Dictionary) -> void:
+	var street := map.nearest_road(Vector3(d.c[0], 0, d.c[1]))[0] as StreetMap.StreetPath
+	var main_road := street != null and street.kind in ["trunk", "primary", "tertiary"]
+	var levels: int = int(d.levels) if d.levels != null else (3 if main_road else 3 if rng.randf() < 0.6 else 2)
+	levels = clampi(levels, 1, 6)
+	if d.kind == "garages":
+		levels = 1
+	var h := BuildingData.floor_top(levels - 1) + 0.6
+	var w: float = d.w
+	var depth: float = d.d
+	# Main-road ground floors are shops, pubs and cafes; side streets are homes.
+	var force := "" if (main_road and w >= 5.0 and rng.randf() < 0.75) else "house"
+	var data := BuildingData.roll(rng, w, depth, h, force)
+	if data.use == "house" and force == "":
+		data.use = "cafe"
+		data.sign_text = "CAFE"
+	data.floors = levels
+	data.lot = Transform3D(Basis(Vector3.UP, d.yaw), Vector3(d.c[0], 0, d.c[1]))
+	data.index = buildings.size()
+	data.set_meta("street", d.street)
+	buildings.append(data)
+	_build_building(row, solid, lit, data)
 
 
 func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
@@ -964,6 +911,14 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 	b.shuttered = rng.randf() < 0.2 and b.use != "bank"
 	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
 
+	# Contactless card readers at cafes and takeaways (hack: drain the till).
+	if b.use in ["cafe", "takeaway"] and _readers < 6:
+		_readers += 1
+		_props.box(lot * Transform3D(Basis(), Vector3(-w * 0.5 + 1.0, 0.5, fz - 0.7)), Vector3(0.5, 1.0, 0.5), Color("8d6e63"), 0.0, true, StyleKit.Tile.BOARDS)
+		var reader: Node3D = ReaderScript.new()
+		reader.transform = lot * Transform3D(Basis(), Vector3(-w * 0.5 + 1.0, 1.0, fz - 0.7))
+		row.add_child(reader)
+
 	# Cash machines: always at a bank, sometimes elsewhere.
 	if b.use == "bank" or (rng.randf() < 0.15 and w > 7.0):
 		var atm: Node3D = AtmScript.new()
@@ -980,95 +935,46 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 1.6, -0.82)), Vector3(0.5, 1.8, 0.1), Color("ff3355"))
 
 
-func _build_market() -> void:
-	var inner_x := A - FRONT - 9.0
-	var inner_z := B - FRONT - 9.0
-	var x := -inner_x + 4.0
-	while x < inner_x - 3.0:
-		for z in [-inner_z + 4.0, -1.5, inner_z - 7.0]:
-			if rng.randf() < 0.15:
-				continue
-			var stall := Transform3D(Basis(), Vector3(x, 0, z))
-			var canopy := StyleKit.facade(rng)
-			_props.box(stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6), Color("8d6e63"), 0.0, true, StyleKit.Tile.BOARDS)
-			StyleKit.collider(self, stall * Transform3D(Basis(), Vector3(0, 0.5, 0)), Vector3(3.2, 1.0, 1.6))
-			var top: Node3D = CanopyScript.new()
-			top.kind = "stall"
-			top.colour = canopy
-			top.position = stall.origin
-			add_child(top)
-			if rng.randf() < 0.5:
-				var reader: Node3D = ReaderScript.new()
-				reader.position = stall.origin + Vector3(0.9, 1.0, 0.5)
-				add_child(reader)
-				top.reader = reader
-		x += 5.0
-	# String lights over the yard (part of the blackout).
-	var bulbs := StyleKit.Builder.new()
-	for i in 12:
-		bulbs.box(Transform3D(Basis(), Vector3(lerpf(-inner_x, inner_x, i / 11.0), 5.0 + sin(i * 0.9) * 0.3, 0.5)),
-			Vector3(0.25, 0.25, 0.25), Color("ffe08a"), 1.0)
-	_lit_meshes.append(bulbs.flush_to(self, "StringLights"))
-
-
-func _build_bridge() -> void:
-	var at := Transform3D(Basis(), Vector3(A, 0, 0))
-	var iron := Color("2b4a5c")
-	for side in [-1.0, 1.0]:
-		var pier := at * Transform3D(Basis(), Vector3(side * (FRONT - 0.5), 3.3, 0))
-		_props.box(pier, Vector3(1.6, 6.6, 6.0), Color("a0603f"), 0.0, true, StyleKit.Tile.BRICK)
-		StyleKit.collider(self, pier, Vector3(1.6, 6.6, 6.0))
-	_props.box(at * Transform3D(Basis(), Vector3(0, 7.4, 0)), Vector3(FRONT * 2.0 + 4.0, 1.6, 6.4), iron, 0.0, true, StyleKit.Tile.CORRUGATED)
-	for face in [-1.0, 1.0]:
-		var sign_label := Label3D.new()
-		sign_label.text = "CAMDEN"
-		sign_label.font_size = 160
-		sign_label.pixel_size = 0.012
-		sign_label.outline_size = 24
-		sign_label.modulate = Color("ffd23f")
-		sign_label.outline_modulate = StyleKit.color("ink")
-		sign_label.shaded = false
-		sign_label.position = at.origin + Vector3(0, 7.4, face * 3.25)
-		sign_label.rotation.y = 0.0 if face > 0 else PI
-		add_child(sign_label)
-
-
+## Lamps, trees, bins, benches and phone boxes along every pavement, plus a
+## street-name plate per street.
 func _build_street_props() -> void:
-	var total := loop_length()
-	var s := 6.0
-	var i := 0
-	while s < total:
-		for edge in [1.0, -1.0]:
-			if i % 2 == 0:
-				var p := loop_offset(s, (ROAD_HALF + 1.0) * edge)
-				_props.box(Transform3D(Basis(), p + Vector3.UP * 2.5), Vector3(0.22, 5.0, 0.22), StyleKit.color("pole"))
-				var lamp: Node3D = LampScript.new()
-				lamp.position = p
-				lamp.pool = pools.add(p, Color("ffae55"), 6.5, 0.6)
-				lamp.pools = pools
-				add_child(lamp)
-			else:
-				var roll := rng.randf()
-				var at := loop_offset(s, (ROAD_HALF + 2.6) * edge)
-				if roll < 0.45:
-					_tree(at)
-				elif roll < 0.85:
-					_prop("bin" if roll < 0.68 else "bench", at, s)
-				elif _phone_boxes < 4:
-					_phone_boxes += 1
-					_prop("phone_box", loop_offset(s, (ROAD_HALF + 3.2) * edge), s)
-		s += 9.0
-		i += 1
-	var names := ["CAMDEN HIGH ST  NW1", "PARKWAY  NW1", "CHALK FARM RD  NW1", "JAMESTOWN RD  NW1"]
-	var lx := 2.0 * (A - R)
-	var arc := PI * 0.5 * R
-	var lz := 2.0 * (B - R)
-	var starts := [lx * 0.5, lx + arc + lz * 0.5 + 12.0, lx * 1.5 + arc * 2 + lz, lx * 2 + arc * 3 + lz * 1.5 + 10.0]
-	for k in names.size():
-		var p := loop_offset(starts[k], FRONT - 1.0)
+	var named := {}
+	for r in map.walk_roads():
+		var s := 7.0
+		var i := 0
+		while s < r.length - 4.0:
+			for side in [1.0, -1.0]:
+				var smp := r.sample(s)
+				var kerb := pavement_point(r, s, side, KERB_OUT)
+				if _on_other_road(kerb, r, 1.0):
+					continue
+				if (i + (0 if side > 0.0 else 1)) % 2 == 0:
+					_props.box(Transform3D(Basis(), kerb + Vector3.UP * 2.5), Vector3(0.22, 5.0, 0.22), StyleKit.color("pole"))
+					var lamp: Node3D = LampScript.new()
+					lamp.position = kerb
+					lamp.pool = pools.add(kerb, Color("ffae55"), 6.5, 0.6)
+					lamp.pools = pools
+					add_child(lamp)
+				else:
+					var roll := rng.randf()
+					var at := pavement_point(r, s, side, 2.2)
+					if roll < 0.4:
+						_tree(at)
+					elif roll < 0.85:
+						_prop("bin" if roll < 0.68 else "bench", at, smp[1])
+					elif _phone_boxes < 4:
+						_phone_boxes += 1
+						_prop("phone_box", pavement_point(r, s, side, 2.4), smp[1])
+			s += 22.0
+			i += 1
+		if r.name != "" and (not named.has(r.name) or (named[r.name] as StreetMap.StreetPath).length < r.length):
+			named[r.name] = r
+	for street_name: String in named:
+		var r: StreetMap.StreetPath = named[street_name]
+		var p := pavement_point(r, r.length * 0.5, 1.0, 2.6)
 		_props.box(Transform3D(Basis(), p + Vector3.UP * 1.4), Vector3(0.15, 2.8, 0.15), StyleKit.color("pole"))
 		var plate := Label3D.new()
-		plate.text = names[k]
+		plate.text = street_name.to_upper()
 		plate.font_size = 48
 		plate.pixel_size = 0.01
 		plate.outline_size = 10
@@ -1088,42 +994,55 @@ func _tree(pos: Vector3) -> void:
 	add_child(top)
 
 
-## A breakable bit of street furniture facing the road.
-func _prop(kind: String, at: Vector3, s: float) -> void:
+## A breakable bit of street furniture facing along the road.
+func _prop(kind: String, at: Vector3, along: Vector3) -> void:
 	var p: Node3D = PropScript.new()
 	p.kind = kind
 	p.position = at
-	var t: Vector3 = loop_sample(s)[1]
-	p.rotation.y = atan2(-t.x, -t.z)
+	p.rotation.y = atan2(-along.x, -along.z)
 	add_child(p)
 
 
 ## Junction boxes and hydrants on the pavements.
 func _build_devices() -> void:
-	var total := loop_length()
-	var lx := 2.0 * (A - R)
-	var arc := PI * 0.5 * R
-	var lz := 2.0 * (B - R)
-	for s in [lx * 0.75, lx * 1.5 + arc * 2 + lz + 8.0]:
+	var walks := map.walk_roads()
+	walks.sort_custom(func(a: StreetMap.StreetPath, b: StreetMap.StreetPath) -> bool: return a.length > b.length)
+	for k in 3:
+		var r: StreetMap.StreetPath = walks[k % walks.size()]
+		var s := r.length * (0.35 + 0.2 * k)
 		var box: Node3D = JunctionScript.new()
 		box.world = self
-		box.position = loop_offset(s, FRONT - 0.6)
-		var t: Vector3 = loop_sample(s)[1]
+		box.position = pavement_point(r, s, -1.0 if k % 2 == 0 else 1.0, 2.6)
+		var t: Vector3 = r.sample(s)[1]
 		box.rotation.y = atan2(t.z, -t.x)
 		add_child(box)
-	for k in 5:
-		var hs := 20.0 + total * k / 5.0
-		var edge := 1.0 if k % 2 == 0 else -1.0
+	for k in 8:
+		var r: StreetMap.StreetPath = walks[(k * 3) % walks.size()]
+		var s := r.length * (0.2 + 0.07 * k)
 		var hydrant: Node3D = HydrantScript.new()
-		hydrant.position = loop_offset(hs, (ROAD_HALF + 0.9) * edge)
-		hydrant.road_dir = (loop_offset(hs, 0.0) - hydrant.position).normalized()
+		hydrant.position = pavement_point(r, s, 1.0 if k % 2 == 0 else -1.0, 0.9)
+		hydrant.road_dir = (r.sample(s)[0] - hydrant.position).normalized()
 		add_child(hydrant)
+
+
+## Start on the Camden Road pavement, at the N7 0HR end of the block.
+func _spawn_point() -> Vector3:
+	var best := Vector3(0, 0, 0)
+	var best_d := INF
+	for r in map.roads:
+		if r.name != "Camden Road":
+			continue
+		var v := r.nearest(Vector3.ZERO)
+		if v.z < best_d:
+			best_d = v.z
+			best = pavement_point(r, v.x, 1.0 if v.y >= 0.0 else -1.0)
+	return best
 
 
 func _build_player_and_camera() -> void:
 	player = PlayerScript.new()
 	player.name = "Player"
-	player.position = Vector3(0, 0.2, B + ROAD_HALF + 2.5)
+	player.position = _spawn_point() + Vector3.UP * 0.2
 	camera_rig = IsoCameraRig.new()
 	camera_rig.name = "CameraRig"
 	add_child(player)

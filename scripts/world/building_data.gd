@@ -117,7 +117,7 @@ func facade_tile() -> int:
 
 
 ## Pick a weighted-random use and fill in the derived fields.
-static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float) -> BuildingData:
+static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float, force_use := "") -> BuildingData:
 	var b := BuildingData.new()
 	var total := 0
 	for key: String in USES:
@@ -128,6 +128,8 @@ static func roll(rng: RandomNumberGenerator, w: float, d: float, h: float) -> Bu
 		if pick < 0:
 			b.use = key
 			break
+	if force_use != "":
+		b.use = force_use
 	var info: Dictionary = USES[b.use]
 	b.sign_text = info.sign
 	if info.has("names"):
