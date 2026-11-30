@@ -43,6 +43,7 @@ func _run() -> void:
 	await _test_lock_on()
 	await _test_breaking_things()
 	await _test_hud_and_health()
+	await _test_real_houses_and_smokers()
 	_test_draw_budget()
 
 	world.queue_free()
@@ -1159,6 +1160,74 @@ func _test_hud_and_health() -> void:
 	var s_sniper: Array = world.hud.weapon_stats(w.WEAPONS["sniper"])
 	_check(s_sniper[0] > s_rifle[0] and s_rifle[1] > s_sniper[1] and s_sniper[2] > s_rifle[2],
 		"wheel stat bars: sniper hits harder and truer, the rifle fires faster")
+
+
+func _test_real_houses_and_smokers() -> void:
+	# Building styles follow the real streets.
+	var by_style := {}
+	for bd: BuildingData in world.buildings:
+		by_style[bd.style] = by_style.get(bd.style, 0) + 1
+	_check(by_style.has("parade") and by_style.has("villa") and by_style.has("terrace") and by_style.has("estate"),
+		"parades, villas, terraces and estates all on the map (%s)" % [by_style])
+	var on := func(street: String, style: String) -> int:
+		return world.buildings.filter(func(x): return x.get_meta("street", "") == street and x.style == style).size()
+	_check(on.call("Brecknock Road", "parade") >= 10 and on.call("York Way", "parade") >= 5,
+		"Brecknock Road and York Way are shop parades")
+	_check(on.call("Camden Road", "villa") >= 5 and on.call("Hilldrop Crescent", "villa") >= 5,
+		"Camden Road and Hilldrop Crescent are stucco villas")
+	var shops: int = world.buildings.filter(func(x): return x.use in ["restaurant", "grocer", "barber"]).size()
+	_check(shops >= 10, "real shop types (restaurants, grocers, barbers...) from the map (%d)" % shops)
+	# Fronts open onto the street, not into a neighbour.
+	var blocked := 0
+	for bd: BuildingData in world.buildings:
+		var spot: Vector3 = bd.lot * Vector3(0, 0, bd.front_z() - 1.5)
+		for o: BuildingData in world.buildings:
+			if o == bd:
+				continue
+			var l: Vector3 = o.lot.affine_inverse() * spot
+			if absf(l.x) < o.width * 0.5 and absf(l.z) < o.depth * 0.5:
+				blocked += 1
+				break
+	_check(blocked <= 3, "front doors face open ground (%d of %d boxed in)" % [blocked, world.buildings.size()])
+
+	# Smokers outside bars and restaurants.
+	_check(world.venues.size() >= 5, "bars, restaurants and cafes to smoke outside (%d)" % world.venues.size())
+	var venue: BuildingData = world.venues[0]
+	_go_near(venue.lot * Vector3(0, 0, venue.front_z() - 4.0))
+	var pair: Array = world.spawn_smokers(venue, 2)
+	await _frames(2)
+	_check(pair.size() == 2 and pair.all(func(x): return x.is_smoking()), "two smokers step outside")
+	var sm: Node3D = pair[0]
+	var front_dist: float = (venue.lot.affine_inverse() * sm.global_position).z
+	_check(front_dist < venue.front_z() - 0.5, "they stand on the pavement in front of the venue")
+	sm._cycle = 3.5
+	for i in 30:
+		sm._process(1.0 / 60.0)
+	_check(sm._arm.rotation.x > 1.0, "now and then they take a drag (arm up)")
+	sm.panic_from(sm.global_position + Vector3(2, 0, 0), 10.0)
+	_check(not sm.is_smoking() and sm._run_left > 0.0, "a scare and they drop it and run")
+	var other: Node3D = pair[1]
+	other._dmg.take(100.0, "bullet", other.global_position)
+	_check(other._down, "shot smokers go down")
+	# Left alone, smokers turn up near you by themselves.
+	for s in get_nodes_in_group("smokers"):
+		s.queue_free()
+	await _frames(2)
+	for i in 80:
+		world._smoker_timer = 0.0
+		world._update_smokers(0.1)
+		if get_nodes_in_group("smokers").size() > 0:
+			break
+	_check(get_nodes_in_group("smokers").size() > 0, "smokers appear outside venues near you")
+
+	# The detailed player: limbs are pivots, the gun arm points forward.
+	_check(player._parts.size() == 8, "player model keeps its 8 animated parts")
+	var arm: Node3D = player._parts["arm_r"]
+	var saved: float = arm.rotation.x
+	arm.rotation.x = 1.55
+	var hand: Vector3 = player._visual.global_transform.affine_inverse() * (arm.global_transform * Vector3(0, -0.62, 0))
+	arm.rotation.x = saved
+	_check(hand.z < -0.4, "aiming raises the gun arm forward, not backward (hand z %.2f)" % hand.z)
 
 
 func _test_draw_budget() -> void:

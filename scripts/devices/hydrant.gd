@@ -46,7 +46,7 @@ func on_hack(_id: String) -> String:
 	if _jet == null:
 		_jet = Fx.water_jet(self, Vector3(0, 0.9, 0), road_dir)
 	_jet.emitting = true
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, 10.0)
 	return "Hydrant BURST: street flooded"
 

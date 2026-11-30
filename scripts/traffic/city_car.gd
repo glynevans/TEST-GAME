@@ -600,7 +600,7 @@ func _crash(other: Node3D) -> void:
 		session.add_chaos(25)
 		session.add_heat(0.8)
 		session.say("CRASH! traffic piling up")
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, 18.0)
 
 

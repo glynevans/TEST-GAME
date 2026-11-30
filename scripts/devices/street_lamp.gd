@@ -43,7 +43,7 @@ func on_hack(_id: String) -> String:
 	_broken_left = 20.0
 	Fx.sparks(self, _head.position)
 	_apply()
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, 8.0)
 	return "Street lamp overloaded"
 

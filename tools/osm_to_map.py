@@ -1,6 +1,9 @@
 """Convert an OpenStreetMap Overpass JSON export into the game's map file.
 
-Usage:  python tools/osm_to_map.py <overpass.json> data/n7_map.json
+Usage:  python tools/osm_to_map.py <ways.json> data/n7_map.json [<pois.json>]
+
+ways.json: highway / building / landuse / leisure ways with their nodes.
+pois.json: amenity / shop nodes (their types pick shopfronts; names unused).
 
 Map data (c) OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright).
 
@@ -162,7 +165,101 @@ def clear_roads(cx, cz, front, width, depth, roads):
     return cx, cz, width, depth
 
 
-def main(src, dst):
+# Shop / amenity types -> the game's ground-floor uses. Names are never
+# copied: the game makes up its own shop names.
+POI_USE = {
+    "restaurant": "restaurant", "fast_food": "takeaway", "cafe": "cafe",
+    "internet_cafe": "cafe", "bakery": "cafe", "pub": "pub", "bar": "pub",
+    "convenience": "grocer", "supermarket": "grocer", "deli": "grocer",
+    "butcher": "grocer", "alcohol": "grocer", "florist": "grocer",
+    "pharmacy": "grocer", "chemist": "grocer", "houseware": "grocer",
+    "hardware": "grocer", "hairdresser": "barber", "beauty": "barber",
+    "pet_grooming": "barber", "bookmaker": "bets", "amusement_arcade": "bets",
+    "clothes": "vintage", "charity": "vintage", "antiques": "vintage",
+    "tattoo": "tattoo", "post_office": "bank", "dry_cleaning": "cleaners",
+    "shoe_repair": "cleaners", "mobile_phone": "cowork", "copyshop": "cowork",
+    "dojo": "cowork", "studio": "cowork",
+}
+
+
+def load_pois(path):
+    if not path:
+        return []
+    data = json.load(open(path, encoding="utf-8"))
+    out = []
+    for e in data["elements"]:
+        t = e.get("tags", {})
+        kind = t.get("amenity") or t.get("shop") or t.get("leisure")
+        use = POI_USE.get(kind)
+        if use and "lat" in e:
+            p = to_xz(e["lat"], e["lon"])
+            if inside(p, 10.0):
+                out.append({"p": p, "use": use, "street": t.get("addr:street", "")})
+    return out
+
+
+def point_in_poly(p, poly):
+    x, z = p
+    result = False
+    for i in range(len(poly)):
+        x1, z1 = poly[i]
+        x2, z2 = poly[(i + 1) % len(poly)]
+        if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+            result = not result
+    return result
+
+
+def dist_to_box(p, cx, cz, front, width, depth):
+    right = (-front[1], front[0])
+    dx, dz = p[0] - cx, p[1] - cz
+    u = abs(dx * right[0] + dz * right[1]) - width / 2
+    v = abs(dx * front[0] + dz * front[1]) - depth / 2
+    return math.hypot(max(u, 0.0), max(v, 0.0))
+
+
+VILLA_STREETS = {"Camden Road", "Hilldrop Crescent", "Camden Park Road", "Cliff Road", "Cliff Villas"}
+
+
+def front_blocked(bx, bz, front, depth, own_id, all_polys):
+    for out in (1.5, 3.0):
+        p = (bx + front[0] * (depth / 2 + out), bz + front[1] * (depth / 2 + out))
+        for wid, poly in all_polys:
+            if wid != own_id and point_in_poly(p, poly):
+                return True
+    return False
+
+
+def pick_style(t, width, depth, levels, street, street_kind, shops):
+    """What the building looks like, from what it is and where it stands:
+    parade   Victorian shop parade: shopfront, flats above
+    villa    Italianate stucco villa: steps up to a porch, front garden
+    terrace  Victorian stock-brick terrace house
+    estate   post-war council block: brick, flat roof, window bands
+    modern   offices / school / storage: render and ribbon windows
+    garage   lock-up garages"""
+    kind = t.get("building", "yes")
+    big = max(width, depth)
+    if kind == "garages":
+        return "garage"
+    if shops or (kind in ("retail", "commercial") and street_kind in ("primary", "trunk")):
+        return "parade"
+    if kind in ("school", "service", "commercial", "industrial", "warehouse", "office"):
+        return "modern"
+    if kind == "apartments" and (big > 22.0 or (levels or 0) >= 5):
+        return "estate"
+    if kind in ("house", "semidetached_house", "detached") or t.get("house"):
+        return "villa" if street in VILLA_STREETS else "terrace"
+    if kind == "apartments":
+        return "villa" if street in VILLA_STREETS and big < 22.0 else "estate"
+    # building=yes: judge by size and street.
+    if big > 24.0:
+        return "estate"
+    if street_kind in ("primary", "trunk") and street not in VILLA_STREETS:
+        return "parade"
+    return "villa" if street in VILLA_STREETS else "terrace"
+
+
+def main(src, dst, poi_src=None):
     data = json.load(open(src, encoding="utf-8"))
     nodes = {e["id"]: (e["lat"], e["lon"]) for e in data["elements"] if e["type"] == "node"}
     ways = [e for e in data["elements"] if e["type"] == "way" and "tags" in e]
@@ -199,10 +296,18 @@ def main(src, dst):
                 "ids": run_ids,
             })
 
+    pois = load_pois(poi_src)
+    # Every footprint, to check that a front door doesn't open into a
+    # neighbour.
+    all_polys = []
+    for w in ways:
+        if "building" in w["tags"]:
+            pl = [to_xz(*nodes[n]) for n in w["nodes"] if n in nodes]
+            all_polys.append((w["id"], pl))
     buildings = []
     for w in ways:
         t = w["tags"]
-        if "building" not in t:
+        if "building" not in t or t.get("building") in ("shed", "roof"):
             continue
         poly = [to_xz(*nodes[n]) for n in w["nodes"] if n in nodes]
         if len(poly) > 3 and poly[0] == poly[-1]:
@@ -217,8 +322,12 @@ def main(src, dst):
         if eu * ev < 12.0:
             continue          # sheds
         fill = area(poly) / (eu * ev)
-        d, q, road = nearest_on_roads((bx, bz), roads)
-        # Front = the box side facing the nearest road.
+        # Front = the side facing the street in its address (that's where
+        # the door is); failing that, the nearest road.
+        addr = t.get("addr:street", "")
+        d, q, road = nearest_on_roads((bx, bz), [r for r in roads if r["name"] == addr] or roads)
+        if d > 45.0:
+            d, q, road = nearest_on_roads((bx, bz), roads)
         to_road = (q[0] - bx, q[1] - bz) if q else (0.0, -1.0)
         ua = (math.cos(ang), math.sin(ang))
         va = (-math.sin(ang), math.cos(ang))
@@ -228,6 +337,22 @@ def main(src, dst):
         else:
             front = va if to_road[0] * va[0] + to_road[1] * va[1] > 0 else (-va[0], -va[1])
             width, depth = eu, ev
+        # If the door would open straight into another building (mews and
+        # back lanes), turn it to the clear side nearest a road.
+        if front_blocked(bx, bz, front, depth, w["id"], all_polys):
+            options = [(ua, ev, eu), ((-ua[0], -ua[1]), ev, eu), (va, eu, ev), ((-va[0], -va[1]), eu, ev)]
+            best = None
+            for f, wd, dp in options:
+                if front_blocked(bx, bz, f, dp, w["id"], all_polys):
+                    continue
+                fp = (bx + f[0] * (dp / 2 + 2.0), bz + f[1] * (dp / 2 + 2.0))
+                score = nearest_on_roads(fp, roads)[0]
+                if best is None or score < best[0]:
+                    best = (score, f, wd, dp)
+            if best:
+                front, width, depth = best[1], best[2], best[3]
+                fp = (bx + front[0] * (depth / 2 + 2.0), bz + front[1] * (depth / 2 + 2.0))
+                d, q, road = nearest_on_roads(fp, roads)
         # Keep a pavement between every road and every wall: shrink the
         # box from whichever side pokes into a road (or its pavement).
         bx, bz, width, depth = clear_roads(bx, bz, front, width, depth, roads)
@@ -238,20 +363,49 @@ def main(src, dst):
             levels = int(float(levels)) if levels else None
         except ValueError:
             levels = None
-        buildings.append({
-            "c": [round(bx, 2), round(bz, 2)],
-            # Godot yaw so that local -Z points along `front`.
-            "yaw": round(math.atan2(-front[0], -front[1]), 4),
-            "w": round(width, 2),
-            "d": round(depth, 2),
-            "levels": levels,
-            "kind": t.get("building"),
-            "name": t.get("name", ""),
-            "fill": round(fill, 2),
-            "street": road["name"] if road else "",
-            "road_dist": round(d, 1),
-            "poly": [[round(x, 2), round(z, 2)] for x, z in poly],
-        })
+        roof_levels = t.get("roof:levels", "0")
+        roof_levels = int(roof_levels) if str(roof_levels).isdigit() else 0
+        street = road["name"] if road else ""
+        street_kind = road["kind"] if road else "residential"
+        # Shops, pubs and restaurants inside (or right in front of) it.
+        right = (-front[1], front[0])
+        unit_shops = []
+        for poi in pois:
+            if point_in_poly(poi["p"], poly) or (
+                    poi["street"] in ("", street) and dist_to_box(poi["p"], bx, bz, front, width, depth) < 4.0):
+                u = (poi["p"][0] - bx) * right[0] + (poi["p"][1] - bz) * right[1]
+                unit_shops.append((u, poi["use"]))
+        style = pick_style(t, width, depth, levels, street, street_kind, unit_shops)
+        # Long terraces and parades drawn as one outline become one unit per
+        # house or shop, so each has its own door and frontage.
+        n = 1
+        if style in ("parade", "terrace") and width > 11.0:
+            n = max(1, int(round(width / (6.5 if style == "parade" else 6.0))))
+        unit_w = width / n
+        for k in range(n):
+            u0 = -width / 2 + unit_w * k
+            ucx = bx + right[0] * (u0 + unit_w / 2)
+            ucz = bz + right[1] * (u0 + unit_w / 2)
+            shops = [use for u, use in unit_shops if u0 - 0.5 <= u < u0 + unit_w + 0.5]
+            if style == "parade" and not shops and unit_shops and n == 1:
+                shops = [unit_shops[0][1]]
+            buildings.append({
+                "c": [round(ucx, 2), round(ucz, 2)],
+                # Godot yaw so that local -Z points along `front`.
+                "yaw": round(math.atan2(-front[0], -front[1]), 4),
+                "w": round(unit_w, 2),
+                "d": round(depth, 2),
+                "levels": levels,
+                "roof_levels": roof_levels,
+                "kind": t.get("building"),
+                "style": style,
+                "shop": shops[0] if shops else "",
+                "fill": round(fill, 2),
+                "street": street,
+                "street_kind": street_kind,
+                "unit": [k, n],
+                "poly": [[round(x, 2), round(z, 2)] for x, z in poly] if k == 0 else [],
+            })
 
     areas = []
     for w in ways:
@@ -278,4 +432,4 @@ def main(src, dst):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)

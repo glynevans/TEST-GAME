@@ -24,6 +24,7 @@ const EntranceScript := preload("res://scripts/devices/entrance.gd")
 const WindowScript := preload("res://scripts/devices/smart_window.gd")
 const PropScript := preload("res://scripts/devices/street_prop.gd")
 const CanopyScript := preload("res://scripts/devices/breakable_canopy.gd")
+const SmokerScript := preload("res://scripts/npc/smoker.gd")
 
 const MAX_CRATERS_PER_BUILDING := 3
 const MAX_CRATERS_PER_ROW := 12
@@ -65,6 +66,12 @@ var _street := StyleKit.Builder.new()           # kerbs, paint (no x-ray)
 var _props := StyleKit.Builder.new()            # poles, trunks, stall counters
 var _dirty_rows := {}                            # RowMesh -> true, rebuilt one per frame
 var _phone_boxes := 0
+## Bars, restaurants, cafes and takeaways: smokers step out front.
+const SMOKING_VENUES := ["pub", "restaurant", "cafe", "takeaway"]
+var venues: Array[BuildingData] = []
+const MAX_SMOKERS := 6
+const SMOKER_RANGE := 70.0
+var _smoker_timer := 1.0
 var _readers := 0
 
 
@@ -289,7 +296,7 @@ func facade_hit(b: BuildingData, kind: String, at: Vector3) -> void:
 				break
 	if broke > 0 and b.occupants > 0:
 		session.add_heat(0.3)
-		for ped in get_tree().get_nodes_in_group("pedestrians"):
+		for ped in get_tree().get_nodes_in_group("spookable"):
 			ped.panic_from(at, 15.0)
 
 
@@ -318,7 +325,7 @@ func explode(at: Vector3, radius: float, damage: float, tint := Color("2a2a2a"))
 	camera_rig.shake(clampf(0.9 - d / 40.0, 0.15, 0.9))
 	session.add_heat(1.0)
 	session.add_chaos(20)
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(at, radius * 4.0)
 
 
@@ -539,7 +546,7 @@ func trigger_alarm(b: BuildingData) -> void:
 	session.add_chaos(10)
 	session.say("ALARM at %s!" % (b.sign_text if b.sign_text != "" else "a house"))
 	var at := b.lot * Vector3(0, b.height + 1.0, b.front_z())
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(at, 20.0)
 	if not _alarms.has(b.index):
 		var label := Fx.alert_label("ALARM", StyleKit.color("heat"))
@@ -551,6 +558,7 @@ func trigger_alarm(b: BuildingData) -> void:
 
 
 func _process(delta: float) -> void:
+	_update_smokers(delta)
 	if not _dirty_rows.is_empty():
 		var row: RowMesh = _dirty_rows.keys()[0]
 		_dirty_rows.erase(row)
@@ -750,27 +758,59 @@ func _build_buildings() -> void:
 
 
 func _add_map_building(row: Node3D, solid: RowMesh, lit: RowMesh, d: Dictionary) -> void:
-	var street := map.nearest_road(Vector3(d.c[0], 0, d.c[1]))[0] as StreetMap.StreetPath
-	var main_road := street != null and street.kind in ["trunk", "primary", "tertiary"]
-	var levels: int = int(d.levels) if d.levels != null else (3 if main_road else 3 if rng.randf() < 0.6 else 2)
-	levels = clampi(levels, 1, 6)
-	if d.kind == "garages":
+	var style: String = d.get("style", "terrace")
+	var levels: int = int(d.levels) if d.levels != null else _default_levels(style)
+	levels = clampi(levels, 1, 7)
+	if style == "garage":
 		levels = 1
-	var h := BuildingData.floor_top(levels - 1) + 0.6
+	var h := BuildingData.floor_top(levels - 1) + 0.9
+	if style == "garage":
+		h = 2.9
 	var w: float = d.w
 	var depth: float = d.d
-	# Main-road ground floors are shops, pubs and cafes; side streets are homes.
-	var force := "" if (main_road and w >= 5.0 and rng.randf() < 0.75) else "house"
+	var force := "house"
+	match style:
+		"parade":
+			force = d.shop if d.shop != "" else PARADE_FILL[rng.randi() % PARADE_FILL.size()]
+		"modern":
+			force = "cowork"
 	var data := BuildingData.roll(rng, w, depth, h, force)
-	if data.use == "house" and force == "":
-		data.use = "cafe"
-		data.sign_text = "CAFE"
+	data.style = style
+	data.roof_levels = int(d.get("roof_levels", 0))
 	data.floors = levels
 	data.lot = Transform3D(Basis(Vector3.UP, d.yaw), Vector3(d.c[0], 0, d.c[1]))
 	data.index = buildings.size()
 	data.set_meta("street", d.street)
 	buildings.append(data)
 	_build_building(row, solid, lit, data)
+
+
+## Shops for parade units the map doesn't name a business for.
+const PARADE_FILL := ["vintage", "cafe", "takeaway", "records", "grocer", "barber", "tattoo",
+	"comics", "guitars", "pub", "vinyl", "piercing", "restaurant", "pub"]
+
+const STOCK_BRICK: Array[Color] = [Color("c9ad78"), Color("bfa071"), Color("d2b98a"), Color("b39565")]
+const STUCCO: Array[Color] = [Color("f1ece0"), Color("efe4c9"), Color("e6e1d6"), Color("f3e8d2")]
+const PAINTED: Array[Color] = [Color("f2efe8"), Color("9fb3c8"), Color("e7b9b0"), Color("b8d4c0"), Color("e9d9a6"), Color("c7c2d6")]
+const ESTATE_BRICK: Array[Color] = [Color("8a4a36"), Color("7a4030"), Color("9a5a40"), Color("6f4a3a")]
+const TRIM := Color("f4f1ea")
+const SLATE := Color("4a4f5c")
+const RAILING := Color("1d3b2a")
+const CHIMNEY_POT := Color("c06a3a")
+const CONCRETE := Color("bdb8ad")
+
+
+func _default_levels(style: String) -> int:
+	match style:
+		"parade", "villa":
+			return 3
+		"terrace":
+			return 3 if rng.randf() < 0.65 else 2
+		"estate":
+			return 4
+		"modern":
+			return 2
+	return 1
 
 
 func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
@@ -803,34 +843,22 @@ func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData)
 		fd.is_facade = true
 		b.body.add_child(fd)
 		b.facade_dmg = fd
-	solid.box(lot * Transform3D(Basis(), Vector3(0, h + 0.2, 0)), Vector3(w + 0.1, 0.45, d + 0.3),
-		facade.darkened(0.35), 0.0, true, StyleKit.Tile.CONCRETE)
-	if rng.randf() < 0.4:
-		solid.box(lot * Transform3D(Basis(), Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 1.0, 0)),
-			Vector3(2.0, 1.2, 2.0), Color("9a9ab0"), 0.0, true, StyleKit.Tile.CORRUGATED)
 
-	if b.use == "house":
-		_build_house_front(solid, lit, b)
-	else:
-		_build_shop_front(row, solid, lit, b)
-
-	# Upper-floor sash windows: lit ones go in the blackout mesh.
-	var cols := maxi(1, int(w / 2.6))
-	var floor_y := 5.6
-	while floor_y < h - 1.6:
-		for c in cols:
-			var wx := (c - (cols - 1) * 0.5) * (w / cols)
-			var t := lot * Transform3D(Basis(), Vector3(wx, floor_y, fz - 0.07))
-			var target: RowMesh = lit if rng.randf() < 0.35 else solid
-			target.kind = "window"
-			if target == lit:
-				lit.box(t, Vector3(1.1, 1.6, 0.12), StyleKit.color("window_lit"), 0.6, true, StyleKit.Tile.SASH_WINDOW)
-			else:
-				solid.box(t, Vector3(1.1, 1.6, 0.12), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
-			target.kind = "decor"
-			b.window_entries.append([target, target.last_index(), Vector3(wx, floor_y, fz), false])
-			b.windows.append(Transform3D(Basis(), Vector3(wx, floor_y, fz)))
-		floor_y += 3.2
+	match b.style:
+		"parade":
+			_style_parade(row, solid, lit, b)
+		"villa":
+			_style_villa(solid, lit, b)
+		"estate":
+			_style_estate(solid, lit, b)
+		"modern":
+			_style_modern(solid, lit, b)
+		"garage":
+			_style_garage(solid, b)
+		_:
+			_style_terrace(solid, lit, b)
+	if b.doors.is_empty():
+		b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
 
 	# Hackable way in, and hackable windows.
 	var entrance: Node3D = EntranceScript.new()
@@ -844,42 +872,322 @@ func _build_building(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData)
 	win.transform = lot * Transform3D(Basis(), Vector3(0, 5.6 if b.floors > 1 else 1.7, fz - 0.3))
 	row.add_child(win)
 
-	# Fly-posters on some ground floors.
-	if rng.randf() < 0.35:
+	# Fly-posters on parades and estates.
+	if b.style in ["parade", "estate", "garage"] and rng.randf() < 0.35:
 		var px := (w * 0.5 - 0.55) * (1.0 if rng.randf() < 0.5 else -1.0)
 		var poster: int = StyleKit.Tile.POSTER_A + rng.randi() % 4
 		solid.box(lot * Transform3D(Basis(), Vector3(px, 1.6, fz - 0.03)), Vector3(0.8, 1.1, 0.06),
 			Color.WHITE, 0.0, true, poster)
 
 
+## Wall colour (and brick or render) for the building's style.
 func _facade_colour(b: BuildingData) -> Color:
-	if b.use == "house":
-		# London stock brick, red brick, or painted like the rest of Camden.
-		var bricks := [Color("d9bf8f"), Color("c0644a"), Color("e8d6b5")]
-		if rng.randf() < 0.6:
-			return bricks[rng.randi() % bricks.size()]
-	return StyleKit.facade(rng)
+	match b.style:
+		"parade":
+			if rng.randf() < 0.5:
+				b.tile_override = StyleKit.Tile.BRICK
+				return STOCK_BRICK[rng.randi() % STOCK_BRICK.size()]
+			b.tile_override = StyleKit.Tile.RENDER
+			return PAINTED[rng.randi() % PAINTED.size()]
+		"villa":
+			b.tile_override = StyleKit.Tile.RENDER
+			return STUCCO[rng.randi() % STUCCO.size()]
+		"estate":
+			b.tile_override = StyleKit.Tile.BRICK
+			return ESTATE_BRICK[rng.randi() % ESTATE_BRICK.size()]
+		"modern":
+			b.tile_override = StyleKit.Tile.RENDER
+			return Color("a7adb3")
+		"garage":
+			b.tile_override = StyleKit.Tile.CONCRETE
+			return Color("8d877d")
+	b.tile_override = StyleKit.Tile.BRICK
+	if rng.randf() < 0.15:
+		return Color("a0543c")       # the odd red-brick house
+	return STOCK_BRICK[rng.randi() % STOCK_BRICK.size()]
 
 
-func _build_house_front(solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
+func _t(x: float, y: float, z: float) -> Transform3D:
+	return Transform3D(Basis(), Vector3(x, y, z))
+
+
+## A sash window on the front wall: surround, glass (lit or dark, and
+## breakable), sill, and an optional hood ("cornice" or "pediment").
+## `out` pushes it forward (bay windows).
+func _sash(b: BuildingData, solid: RowMesh, lit: RowMesh, x: float, y: float, size: Vector2,
+		frame: Color, hood := "", out := 0.0) -> void:
 	var lot := b.lot
-	var fz := b.front_z()
-	var door_x := (b.width * 0.5 - 1.3) * (1.0 if b.seed % 2 == 0 else -1.0)
-	solid.box(lot * Transform3D(Basis(), Vector3(door_x, 0.12, fz - 0.5)), Vector3(1.6, 0.24, 0.9),
-		Color("cfc6bd"), 0.0, true, StyleKit.Tile.CONCRETE)
-	b.doors.append(Transform3D(Basis(), Vector3(door_x, 0, fz)))
-	# Bay window on the other side of the door.
-	var bay_x := -door_x * 0.55
-	solid.box(lot * Transform3D(Basis(), Vector3(bay_x, 1.5, fz - 0.6)), Vector3(2.8, 3.0, 1.2),
-		Color.from_hsv(float(b.seed % 360) / 360.0, 0.12, 0.95), 0.0, true, StyleKit.Tile.RENDER)
-	var glass := lot * Transform3D(Basis(), Vector3(bay_x, 1.7, fz - 1.24))
-	if rng.randf() < 0.5:
-		lit.box(glass, Vector3(2.2, 1.8, 0.08), StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SASH_WINDOW)
+	var fz := b.front_z() - out
+	solid.box(lot * _t(x, y, fz - 0.04), Vector3(size.x + 0.28, size.y + 0.28, 0.1), frame)
+	var t := lot * _t(x, y, fz - 0.1)
+	var on := rng.randf() < 0.35
+	var target: RowMesh = lit if on else solid
+	target.kind = "window"
+	if on:
+		lit.box(t, Vector3(size.x, size.y, 0.08), StyleKit.color("window_lit"), 0.6, true, StyleKit.Tile.SASH_WINDOW)
 	else:
-		solid.box(glass, Vector3(2.2, 1.8, 0.08), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
-	# Low front wall.
-	solid.box(lot * Transform3D(Basis(), Vector3(bay_x, 0.35, fz - 1.9)), Vector3(b.width - 2.4, 0.7, 0.3),
-		Color("b8a99a"), 0.0, true, StyleKit.Tile.BRICK)
+		solid.box(t, Vector3(size.x, size.y, 0.08), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
+	target.kind = "decor"
+	b.window_entries.append([target, target.last_index(), Vector3(x, y, fz), false])
+	b.windows.append(Transform3D(Basis(), Vector3(x, y, fz)))
+	solid.box(lot * _t(x, y - size.y * 0.5 - 0.16, fz - 0.14), Vector3(size.x + 0.45, 0.1, 0.24), frame)
+	match hood:
+		"cornice":
+			solid.box(lot * _t(x, y + size.y * 0.5 + 0.24, fz - 0.15), Vector3(size.x + 0.55, 0.14, 0.26), frame)
+		"pediment":
+			for s in [-1.0, 1.0]:
+				var tilt := Transform3D(Basis(Vector3(0, 0, 1), -s * 0.42), Vector3(x + s * (size.x * 0.25 + 0.1), y + size.y * 0.5 + 0.38, fz - 0.15))
+				solid.box(lot * tilt, Vector3(size.x * 0.5 + 0.45, 0.12, 0.26), frame)
+
+
+## Upper-floor windows in rows, `cols` across.
+func _upper_rows(b: BuildingData, solid: RowMesh, lit: RowMesh, cols: int, size: Vector2,
+		frame: Color, hoods: Array) -> void:
+	var w := b.width
+	for f in range(1, b.floors):
+		var y := BuildingData.floor_base(f) + 1.6
+		var hood: String = hoods[mini(f - 1, hoods.size() - 1)]
+		for c in cols:
+			_sash(b, solid, lit, (c - (cols - 1) * 0.5) * (w / cols), y, size, frame, hood)
+
+
+func _parapet(b: BuildingData, solid: RowMesh, cornice: Color) -> void:
+	var lot := b.lot
+	solid.box(lot * _t(0, b.height - 0.35, b.front_z() - 0.16), Vector3(b.width + 0.02, 0.3, 0.34), cornice)
+	solid.box(lot * _t(0, b.height + 0.15, 0), Vector3(b.width - 0.05, 0.3, b.depth + 0.1),
+		b.facade_colour.darkened(0.35), 0.0, true, StyleKit.Tile.CONCRETE)
+
+
+## A chimney stack on a party wall, with pots.
+func _chimney(b: BuildingData, solid: RowMesh, x: float, z: float, base_y := -1.0) -> void:
+	var lot := b.lot
+	var y0 := b.height if base_y < 0.0 else base_y
+	var brick: Color = STOCK_BRICK[b.seed % STOCK_BRICK.size()].darkened(0.1)
+	solid.box(lot * _t(x, y0 + 0.8, z), Vector3(0.9, 1.6, 0.7), brick, 0.0, true, StyleKit.Tile.BRICK)
+	solid.box(lot * _t(x, y0 + 1.66, z), Vector3(1.0, 0.12, 0.8), brick.darkened(0.2))
+	for k in 2:
+		solid.box(lot * _t(x - 0.2 + k * 0.4, y0 + 1.9, z), Vector3(0.2, 0.36, 0.2), CHIMNEY_POT)
+
+
+## Attic storey: a slate mansard set back from the parapet, with dormers.
+func _mansard(b: BuildingData, solid: RowMesh, lit: RowMesh) -> void:
+	var lot := b.lot
+	var w := b.width
+	var top := b.height
+	solid.box(lot * _t(0, top + 1.1, 0.6), Vector3(w - 0.3, 2.2, b.depth - 2.2), SLATE, 0.0, true, StyleKit.Tile.SLATE)
+	var n := maxi(1, int(w / 3.2))
+	for k in n:
+		var x := (k - (n - 1) * 0.5) * (w / n)
+		var at := lot * _t(x, top + 1.0, b.front_z() + 1.0)
+		solid.box(at, Vector3(1.3, 1.6, 1.0), TRIM.darkened(0.05))
+		var glass := lot * _t(x, top + 0.95, b.front_z() + 0.48)
+		if rng.randf() < 0.35:
+			lit.box(glass, Vector3(0.8, 1.0, 0.06), StyleKit.color("window_lit"), 0.5, true, StyleKit.Tile.SASH_WINDOW)
+		else:
+			solid.box(glass, Vector3(0.8, 1.0, 0.06), Color("8a8fb8"), 0.0, true, StyleKit.Tile.SASH_WINDOW)
+
+
+## Shallow slate roof (front and back slopes) over wide eaves.
+func _low_roof(b: BuildingData, solid: RowMesh, pitch := 0.38) -> void:
+	var lot := b.lot
+	var w := b.width
+	var d := b.depth
+	var top := b.height
+	solid.box(lot * _t(0, top + 0.1, 0), Vector3(w + 0.7, 0.22, d + 0.7), TRIM.darkened(0.12))
+	var half := (d + 0.6) * 0.5
+	var slope := half / cos(pitch)
+	var rise := half * tan(pitch) * 0.5
+	for s in [-1.0, 1.0]:
+		var t := Transform3D(Basis(Vector3.RIGHT, s * pitch), Vector3(0, top + 0.25 + rise, s * half * 0.5))
+		solid.box(lot * t, Vector3(w + 0.5, 0.18, slope), SLATE, 0.0, true, StyleKit.Tile.SLATE)
+	# Hipped ends, so there are no open gables.
+	var half_w := (w + 0.6) * 0.5
+	var run := minf(half_w, half)
+	for s in [-1.0, 1.0]:
+		var t := Transform3D(Basis(Vector3(0, 0, 1), -s * pitch), Vector3(s * (half_w - run * 0.5), top + 0.25 + run * tan(pitch) * 0.5, 0))
+		solid.box(lot * t, Vector3(run / cos(pitch), 0.18, d + 0.5), SLATE, 0.0, true, StyleKit.Tile.SLATE)
+
+
+## Low front wall with a gap for the gate, and railings on top.
+func _front_wall(b: BuildingData, solid: RowMesh, gate_x: float, colour: Color, piers := false) -> void:
+	var lot := b.lot
+	var w := b.width
+	var z := b.front_z() - 1.05
+	for s in [-1.0, 1.0]:
+		var a := -w * 0.5 if s < 0.0 else gate_x + 0.7
+		var e := gate_x - 0.7 if s < 0.0 else w * 0.5
+		if e - a < 0.3:
+			continue
+		var mid := (a + e) * 0.5
+		solid.box(lot * _t(mid, 0.3, z), Vector3(e - a, 0.6, 0.28), colour, 0.0, true, StyleKit.Tile.BRICK)
+		solid.box(lot * _t(mid, 1.0, z), Vector3(e - a, 0.05, 0.05), RAILING)
+		var posts := maxi(2, int((e - a) / 0.9))
+		for k in posts:
+			solid.box(lot * _t(lerpf(a + 0.1, e - 0.1, k / float(posts - 1)), 0.8, z), Vector3(0.05, 0.45, 0.05), RAILING)
+	if piers:
+		for s in [-1.0, 1.0]:
+			solid.box(lot * _t(gate_x + s * 0.75, 0.65, z), Vector3(0.45, 1.3, 0.45), TRIM.darkened(0.08))
+			solid.box(lot * _t(gate_x + s * 0.75, 1.36, z), Vector3(0.55, 0.12, 0.55), TRIM)
+
+
+## Victorian shop parade: shopfront between pilasters, flats above with
+## hooded sash windows, cornice, and sometimes an attic mansard.
+func _style_parade(row: Node3D, solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	_build_shop_front(row, solid, lit, b)
+	var pilaster := Color("2a2433") if rng.randf() < 0.5 else TRIM
+	for s in [-1.0, 1.0]:
+		solid.box(lot * _t(s * (w * 0.5 - 0.22), 2.0, fz - 0.14), Vector3(0.36, 4.0, 0.3), pilaster)
+	solid.box(lot * _t(0, 4.18, fz - 0.2), Vector3(w, 0.24, 0.48), TRIM)
+	if b.use in ["cafe", "restaurant", "grocer", "takeaway", "pub"] and rng.randf() < 0.55:
+		var awning := Transform3D(Basis(Vector3.RIGHT, -0.5), Vector3(0, 3.3, fz - 0.55))
+		solid.box(lot * awning, Vector3(w - 0.9, 0.08, 1.2), StyleKit.facade(rng))
+	var brick := b.facade_tile() == StyleKit.Tile.BRICK
+	var cols := clampi(int(w / 2.3), 1, 3)
+	_upper_rows(b, solid, lit, cols, Vector2(1.0, 1.75), TRIM,
+		["pediment" if not brick else "cornice", "cornice", ""])
+	_parapet(b, solid, TRIM)
+	if b.roof_levels > 0:
+		_mansard(b, solid, lit)
+	_chimney(b, solid, (w * 0.5 - 0.5) * (1.0 if b.seed % 2 == 0 else -1.0), 0.5,
+		b.height + (2.2 if b.roof_levels > 0 else 0.0))
+
+
+## Victorian stock-brick terrace house: stucco ground floor, panelled door
+## with a fanlight, bay window, white-framed sashes, parapet and chimneys,
+## low front wall with railings.
+func _style_terrace(solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	var stucco: Color = STUCCO[b.seed % STUCCO.size()]
+	solid.box(lot * _t(0, 1.75, fz - 0.03), Vector3(w - 0.14, 3.5, 0.06), stucco, 0.0, true, StyleKit.Tile.RENDER)
+	var door_x := (w * 0.5 - 1.1) * (1.0 if b.seed % 2 == 0 else -1.0)
+	b.doors.append(Transform3D(Basis(), Vector3(door_x, 0, fz)))
+	solid.box(lot * _t(door_x, 1.5, fz - 0.07), Vector3(1.5, 3.0, 0.1), TRIM)
+	var fan := lot * _t(door_x, 2.65, fz - 0.13)
+	if rng.randf() < 0.5:
+		lit.box(fan, Vector3(1.0, 0.4, 0.06), StyleKit.color("window_lit"), 0.5)
+	else:
+		solid.box(fan, Vector3(1.0, 0.4, 0.06), Color("8a8fb8"))
+	solid.box(lot * _t(door_x, 0.1, fz - 0.4), Vector3(1.5, 0.2, 0.7), Color("cfc6bd"), 0.0, true, StyleKit.Tile.CONCRETE)
+	# Bay window on the other side of the door.
+	if w > 4.6:
+		var bay_x := -door_x * 0.45
+		solid.box(lot * _t(bay_x, 1.6, fz - 0.45), Vector3(2.6, 3.2, 0.9), stucco, 0.0, true, StyleKit.Tile.RENDER)
+		_sash(b, solid, lit, bay_x, 1.75, Vector2(1.6, 1.9), TRIM, "cornice", 0.9)
+	var cols := clampi(int(w / 2.6), 1, 3)
+	_upper_rows(b, solid, lit, cols, Vector2(1.0, 1.8), TRIM, ["cornice", ""])
+	_parapet(b, solid, TRIM)
+	_chimney(b, solid, w * 0.5 - 0.5, -0.5)
+	_front_wall(b, solid, door_x, STOCK_BRICK[(b.seed + 1) % STOCK_BRICK.size()])
+
+
+## Italianate stucco villa (Camden Road, Hilldrop Crescent): rusticated
+## ground floor, columned porch up a few steps, bay window, tall sashes
+## with cornices and a balustrade, wide eaves and a slate roof, front
+## garden behind gate piers and a hedge.
+func _style_villa(solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	var stucco := b.facade_colour
+	for k in 3:
+		solid.box(lot * _t(0, 1.0 + k * 1.0, fz - 0.03), Vector3(w - 0.14, 0.06, 0.08), stucco.darkened(0.14))
+	var door_x := (w * 0.5 - 1.6) * (1.0 if b.seed % 2 == 0 else -1.0)
+	if w < 6.0:
+		door_x = 0.0
+	b.doors.append(Transform3D(Basis(), Vector3(door_x, 0, fz)))
+	# Porch: two columns and an entablature over three steps.
+	for s in [-1.0, 1.0]:
+		solid.box(lot * _t(door_x + s * 0.85, 1.7, fz - 1.0), Vector3(0.3, 3.2, 0.3), TRIM)
+	solid.box(lot * _t(door_x, 3.45, fz - 0.6), Vector3(2.2, 0.4, 1.3), TRIM)
+	for k in 3:
+		solid.box(lot * _t(door_x, 0.08 + k * 0.16, fz - 1.1 + k * 0.3), Vector3(2.0, 0.16, 0.7 - k * 0.15),
+			Color("dcd6cb"), 0.0, true, StyleKit.Tile.CONCRETE)
+	if w > 6.5:
+		var bay_x := -door_x * 0.55
+		solid.box(lot * _t(bay_x, 1.8, fz - 0.5), Vector3(3.0, 3.6, 1.0), stucco, 0.0, true, StyleKit.Tile.RENDER)
+		_sash(b, solid, lit, bay_x, 1.9, Vector2(1.8, 2.0), TRIM, "cornice", 1.0)
+	var cols := clampi(int(w / 2.8), 1, 4)
+	for f in range(1, b.floors):
+		var y := BuildingData.floor_base(f) + 1.7
+		for c in cols:
+			var x := (c - (cols - 1) * 0.5) * (w / cols)
+			_sash(b, solid, lit, x, y, Vector2(1.05, 2.0 if f == 1 else 1.7), TRIM, "cornice" if f == 1 else "")
+			if f == 1:
+				solid.box(lot * _t(x, BuildingData.floor_base(1) + 0.35, fz - 0.25), Vector3(1.6, 0.6, 0.4), TRIM)
+	_low_roof(b, solid)
+	for s in [-1.0, 1.0]:
+		_chimney(b, solid, s * (w * 0.5 - 0.6), 0.0, b.height + 0.5)
+	_front_wall(b, solid, door_x, stucco.darkened(0.1), true)
+	var hedge := Color("2f6b35")
+	var hx := -door_x * 0.5 if door_x != 0.0 else w * 0.3
+	solid.box(lot * _t(hx, 0.6, fz - 0.7), Vector3(minf(2.4, w * 0.35), 1.2, 0.6), hedge)
+
+
+## Post-war council block: brown brick, concrete floor bands, rows of
+## white-framed windows, sometimes deck-access walkways, flat roof with a
+## lift housing.
+func _style_estate(solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
+	solid.box(lot * _t(0, 2.9, fz - 0.7), Vector3(2.8, 0.2, 1.4), CONCRETE)
+	var decks := rng.randf() < 0.5 and b.floors > 2
+	var cols := maxi(1, int(w / 2.7))
+	for f in b.floors:
+		var base := BuildingData.floor_base(f)
+		if f > 0:
+			solid.box(lot * _t(0, base, fz - 0.05), Vector3(w + 0.05, 0.28, 0.12), CONCRETE)
+		for c in cols:
+			var x := (c - (cols - 1) * 0.5) * (w / cols)
+			if f == 0 and absf(x) < 1.6:
+				continue        # the entrance
+			_sash(b, solid, lit, x, base + (1.6 if f > 0 else 1.7), Vector2(1.5, 1.3), TRIM)
+		if decks and f > 0:
+			solid.box(lot * _t(0, base + 0.05, fz - 0.75), Vector3(w, 0.2, 1.4), CONCRETE)
+			solid.box(lot * _t(0, base + 0.6, fz - 1.42), Vector3(w, 1.0, 0.08), Color("e8e4da"))
+	_parapet(b, solid, CONCRETE)
+	solid.box(lot * _t(w * 0.25, b.height + 1.2, 0), Vector3(3.0, 2.0, 3.0), CONCRETE.darkened(0.1), 0.0, true, StyleKit.Tile.CONCRETE)
+
+
+## Offices, the school, the storage depot: render, ribbon windows.
+func _style_modern(solid: RowMesh, lit: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
+	solid.box(lot * _t(0, 1.4, fz - 0.05), Vector3(3.0, 2.8, 0.1), Color("2a3340"))
+	for f in b.floors:
+		var y := BuildingData.floor_base(f) + (1.6 if f > 0 else 2.4)
+		var size := Vector2(w - 1.2, 1.3 if f > 0 else 0.8)
+		var t := lot * _t(0, y, fz - 0.06)
+		var on := rng.randf() < 0.5
+		var target: RowMesh = lit if on else solid
+		target.kind = "window"
+		target.box(t, Vector3(size.x, size.y, 0.08), StyleKit.color("window_lit") if on else Color("5d6f86"), 0.5 if on else 0.0)
+		target.kind = "decor"
+		b.window_entries.append([target, target.last_index(), Vector3(0, y, fz), false])
+		b.windows.append(Transform3D(Basis(), Vector3(0, y, fz)))
+	_parapet(b, solid, Color("8d939a"))
+
+
+## A row of lock-up garages with up-and-over doors.
+func _style_garage(solid: RowMesh, b: BuildingData) -> void:
+	var lot := b.lot
+	var w := b.width
+	var fz := b.front_z()
+	var n := maxi(1, int(w / 3.0))
+	for k in n:
+		var x := (k - (n - 1) * 0.5) * (w / n)
+		solid.box(lot * _t(x, 1.05, fz - 0.05), Vector3(w / n - 0.5, 2.1, 0.08),
+			[Color("6d7a8a"), Color("9a8f7a"), Color("4f6b5a"), Color("8a5a4a")][(b.seed + k) % 4], 0.0, true, StyleKit.Tile.CORRUGATED)
+	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
+	solid.box(lot * _t(0, b.height + 0.08, 0), Vector3(w + 0.2, 0.16, b.depth + 0.2), Color("5a5650"))
 
 
 func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Builder, b: BuildingData) -> void:
@@ -910,6 +1218,8 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 	# shopfront glass (so the glass can be shot out).
 	b.shuttered = rng.randf() < 0.2 and b.use != "bank"
 	b.doors.append(Transform3D(Basis(), Vector3(0, 0, fz)))
+	if b.use in SMOKING_VENUES and not b.shuttered:
+		venues.append(b)
 
 	# Contactless card readers at cafes and takeaways (hack: drain the till).
 	if b.use in ["cafe", "takeaway"] and _readers < 6:
@@ -933,6 +1243,51 @@ func _build_shop_front(row: Node3D, solid: StyleKit.Builder, lit: StyleKit.Build
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 0.5, -0.7)), Vector3(1.6, 1.0, 3.0), leather)
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 0.0, -0.7)), Vector3(1.75, 0.3, 3.15), Color("f4efe6"))
 		solid.box(boot * Transform3D(Basis(), Vector3(0, 1.6, -0.82)), Vector3(0.5, 1.8, 0.1), Color("ff3355"))
+
+
+## Now and then someone steps out of a bar, restaurant or cafe near you for
+## a smoke. Only near the player, a handful at a time.
+func _update_smokers(delta: float) -> void:
+	_smoker_timer -= delta
+	if _smoker_timer > 0.0 or player == null or venues.is_empty():
+		return
+	_smoker_timer = 2.5
+	var me := player.global_position
+	var alive := get_tree().get_nodes_in_group("smokers")
+	for s in alive:
+		if (s as Node3D).global_position.distance_to(me) > SMOKER_RANGE + 40.0:
+			s.queue_free()
+	if alive.size() >= MAX_SMOKERS or rng.randf() > 0.4:
+		return
+	var near := venues.filter(func(b: BuildingData) -> bool:
+		return not b.shuttered and not b.breached and b.lot.origin.distance_to(me) < SMOKER_RANGE)
+	if near.is_empty():
+		return
+	var venue: BuildingData = near[rng.randi() % near.size()]
+	spawn_smokers(venue, 2 if rng.randf() < 0.3 else 1)
+
+
+## Put `count` smokers outside `b`'s shopfront. Returns them.
+func spawn_smokers(b: BuildingData, count := 1) -> Array:
+	var out := []
+	var fz := b.front_z()
+	for k in count:
+		var side := 1.0 if (k + b.seed) % 2 == 0 else -1.0
+		var spot := b.lot * Vector3(side * maxf(0.6, b.width * 0.5 - 0.8), 0.0, fz - 1.3 - k * 0.15)
+		var taken := false
+		for s in get_tree().get_nodes_in_group("smokers"):
+			if (s as Node3D).global_position.distance_to(spot) < 0.9:
+				taken = true
+		if taken:
+			continue
+		var smoker: Node3D = SmokerScript.new()
+		smoker.building = b
+		add_child(smoker)
+		smoker.global_position = spot
+		var street: Vector3 = b.lot.basis * Vector3(-side * 0.6, 0, -1)
+		smoker.face(street.normalized())
+		out.append(smoker)
+	return out
 
 
 ## Lamps, trees, bins, benches and phone boxes along every pavement, plus a
@@ -1027,6 +1382,13 @@ func _build_devices() -> void:
 
 ## Start on the Camden Road pavement, at the N7 0HR end of the block.
 func _spawn_point() -> Vector3:
+	# Web builds: ?at=x,z in the page address starts you there (for checking
+	# other streets).
+	if OS.has_feature("web"):
+		var at = JavaScriptBridge.eval("new URLSearchParams(location.search).get('at') || ''")
+		var parts := str(at).split(",")
+		if parts.size() == 2 and parts[0].is_valid_float() and parts[1].is_valid_float():
+			return Vector3(parts[0].to_float(), 0, parts[1].to_float())
 	var best := Vector3(0, 0, 0)
 	var best_d := INF
 	for r in map.roads:

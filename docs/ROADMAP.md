@@ -148,3 +148,23 @@ ODbL; the credit is shown under the minimap.
 - Pedestrians walk real pavements; main-road ground floors are shops, side
   streets are homes; lamps, trees, bins and crossings follow the kerbs.
 - Shopfronts, devices and people are still invented from the seed.
+
+### Real houses (done)
+
+Each footprint gets a style from what OpenStreetMap says it is and where it
+stands, matched against street-level reference:
+- parade (Brecknock Road, York Way): shopfront between pilasters, painted
+  or stock-brick flats above with hooded sashes, cornice, attic mansard
+  with dormers where `roof:levels` says so. Shop types come from the real
+  map (restaurant, grocer, barber, cafe, takeaway...); names are invented.
+- villa (Camden Road, Hilldrop Crescent): white stucco, rusticated ground
+  floor, columned porch up steps, bay, balustrade, hipped slate roof,
+  front wall with gate piers and hedge.
+- terrace: London stock brick, stucco ground floor, fanlight door, bay,
+  white sashes, parapet and chimneys, railings.
+- estate: brown brick council blocks, floor bands, window rows, sometimes
+  deck-access walkways; also modern blocks and lock-up garages.
+Fronts face the address street; a front that would open into a neighbour
+is turned to a clear side. Long outlines are split into one unit per
+house or shop. Smokers step out of bars, restaurants and cafes near you.
+`tools/capture_views.gd` renders one of each style for checking.

@@ -547,7 +547,7 @@ func fire(at := Vector3.INF) -> bool:
 		if w.kind == "bullet":
 			session.add_chaos(1)
 	if w.kind == "bullet":
-		for ped in get_tree().get_nodes_in_group("pedestrians"):
+		for ped in get_tree().get_nodes_in_group("spookable"):
 			ped.panic_from(from, 28.0)
 	if mag[current] == 0 and reserve[current] > 0:
 		reload()

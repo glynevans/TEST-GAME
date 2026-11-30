@@ -70,7 +70,7 @@ func hack_actions() -> Array:
 
 
 func on_hack(_id: String) -> String:
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, 6.0)
 	return "The phone box rings and rings..."
 

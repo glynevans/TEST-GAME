@@ -23,7 +23,19 @@ const USES := {
 	"guitars": {"sign": "GUITARS", "facade": "brick",  "upper": "rehearsal", "weight": 1},
 	"comics":  {"sign": "COMICS",  "facade": "render", "upper": "flat",   "weight": 1},
 	"cowork":  {"sign": "",        "facade": "render", "upper": "office", "weight": 1,
-		"names": ["HUB NW1", "DESKSPACE"]},
+		"names": ["HUB N7", "DESKSPACE"]},
+	# Uses taken from the real map's shop types (weight 0: never rolled at
+	# random). The names are made up.
+	"restaurant": {"sign": "", "facade": "render", "upper": "flat", "weight": 0,
+		"names": ["OLIVE & EMBER", "CASA VERDE", "THE GRILL ROOM", "GOLDEN LANTERN", "MEZE BAR"]},
+	"grocer":  {"sign": "", "facade": "render", "upper": "flat", "weight": 0,
+		"names": ["CORNER MART", "FRESH & GO", "FOOD & WINE", "DAILY STORE", "OPEN LATE"]},
+	"barber":  {"sign": "", "facade": "render", "upper": "flat", "weight": 0,
+		"names": ["FADE HOUSE", "SHARP CUTS", "CHOP SHOP", "GLOW STUDIO"]},
+	"bets":    {"sign": "", "facade": "render", "upper": "office", "weight": 0,
+		"names": ["ODDS ON", "LUCKY 7s"]},
+	"cleaners": {"sign": "", "facade": "render", "upper": "flat", "weight": 0,
+		"names": ["PRESSED", "SPOTLESS", "KEYS & HEELS"]},
 }
 
 ## Interior variants per use; 3b picks one by seed.
@@ -35,6 +47,10 @@ const VARIANTS := {
 }
 
 var use := "house"
+## Look, from the real map: parade, villa, terrace, estate, modern, garage.
+var style := "terrace"
+var roof_levels := 0                ## 1 = attic storey (mansard + dormers)
+var tile_override := -1
 var variant := ""
 var sign_text := ""
 var seed := 0
@@ -113,6 +129,8 @@ func upper_use() -> String:
 
 
 func facade_tile() -> int:
+	if tile_override >= 0:
+		return tile_override
 	return StyleKit.Tile.BRICK if USES[use].facade == "brick" else StyleKit.Tile.RENDER
 
 

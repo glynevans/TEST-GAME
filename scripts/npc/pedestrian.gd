@@ -22,19 +22,16 @@ var _dmg: Damageable
 
 func _ready() -> void:
 	add_to_group("pedestrians")
+	add_to_group("spookable")       # anything that panics people panics us
 	_t = randf() * 10.0
 	_visual = Node3D.new()
 	add_child(_visual)
-	var top: Color = StyleKit.FACADES[randi() % StyleKit.FACADES.size()]
-	var skin: Color = [Color("e0a77f"), Color("8d5524"), Color("c68642"), Color("f1c27d")][randi() % 4]
-	var hair: Color = [Color("1a1024"), Color("ff5d8f"), Color("ffd23f"), Color("4cc9f0"), Color("6d4c41")][randi() % 5]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = randi()
 	var b := StyleKit.Builder.new()
-	b.box(Transform3D(Basis(), Vector3(0, 0.4, 0)), Vector3(0.5, 0.8, 0.3), Color("2b2d42"))
-	b.box(Transform3D(Basis(), Vector3(0, 1.12, 0)), Vector3(0.62, 0.68, 0.38), top)
-	b.box(Transform3D(Basis(), Vector3(0, 1.7, 0)), Vector3(0.44, 0.44, 0.44), skin)
-	b.box(Transform3D(Basis(), Vector3(0, 1.96, 0.04)), Vector3(0.48, 0.14, 0.48), hair)
+	PersonLook.body(b, PersonLook.roll(rng))
 	# A phone in hand, glowing: the thing you can hack.
-	b.box(Transform3D(Basis(), Vector3(0.28, 1.2, -0.3)), Vector3(0.12, 0.2, 0.04), Color("7ff3ff"), 0.5)
+	b.box(Transform3D(Basis(), Vector3(0.36, 0.86, -0.12)), Vector3(0.12, 0.2, 0.04), Color("7ff3ff"), 0.5)
 	_visual.add_child(StyleKit.instance(b.commit()))
 	_alert = Fx.alert_label("!", StyleKit.color("heat"))
 	_alert.position = Vector3(0, 2.5, 0)

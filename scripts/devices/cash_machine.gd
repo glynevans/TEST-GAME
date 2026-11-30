@@ -66,7 +66,7 @@ func on_hack(id: String) -> String:
 		p.global_position = global_position + Vector3.UP * 1.4 + out * 0.4
 		p.velocity = out * randf_range(2.0, 5.0) + Vector3(randf_range(-2, 2), randf_range(4, 7), randf_range(-2, 2))
 	_alarm_left = 6.0
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, 14.0)
 	return "JACKPOT! cash everywhere"
 

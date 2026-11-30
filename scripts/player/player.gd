@@ -199,43 +199,104 @@ func _process(delta: float) -> void:
 			_respawn()
 
 
+## The hacker, in fine voxels (a few cm each, a "32-bit era" look): beanie
+## with a turned-up band and hair poking out, AR glasses with glowing
+## lenses, a face, a hoodie with hood, drawstrings, kangaroo pocket and
+## cuffs, a backpack with a glowing data strip, ripped jeans, high-top
+## trainers. Each limb is its own pivot so it can swing.
 func _build_body() -> void:
 	_visual = Node3D.new()
 	_visual.name = "Visual"
 	add_child(_visual)
-	# name: [size, position, colour]
+	var hoodie := StyleKit.color("hoodie")
+	var trim := hoodie.darkened(0.3)
+	var jeans := StyleKit.color("jeans")
+	var skin := StyleKit.color("skin")
+	var beanie := StyleKit.color("beanie")
+	var ink := StyleKit.color("ink")
+	var hair := Color("2a1b14")
+	var shoe := Color("e8e4dc")
+	var glow := StyleKit.color("hack")
+	# part: [pivot, [[size, centre (from pivot), colour, glow], ...]]
+	var leg := func(x: float) -> Array:
+		return [Vector3(x, 0.8, 0), [
+			[Vector3(0.28, 0.6, 0.3), Vector3(0, -0.3, 0), jeans, 0.0],
+			[Vector3(0.12, 0.1, 0.02), Vector3(0.02, -0.34, -0.155), jeans.lightened(0.35), 0.0],    # ripped knee
+			[Vector3(0.3, 0.06, 0.32), Vector3(0, -0.58, 0), jeans.darkened(0.25), 0.0],             # cuff
+			[Vector3(0.28, 0.16, 0.4), Vector3(0, -0.7, -0.04), shoe, 0.0],                          # high-top
+			[Vector3(0.3, 0.05, 0.44), Vector3(0, -0.775, -0.04), Color("b33939"), 0.0],             # sole
+			[Vector3(0.12, 0.03, 0.12), Vector3(0, -0.61, -0.16), ink, 0.0],                         # laces
+			[Vector3(0.29, 0.04, 0.08), Vector3(0, -0.68, 0.14), Color("b33939"), 0.0],              # heel tab
+		]]
+	var arm := func(x: float) -> Array:
+		var side := signf(x)
+		return [Vector3(x, 1.49, 0), [
+			[Vector3(0.22, 0.5, 0.24), Vector3(0, -0.25, 0), hoodie, 0.0],
+			[Vector3(0.24, 0.07, 0.26), Vector3(0, -0.52, 0), trim, 0.0],
+			[Vector3(0.17, 0.13, 0.17), Vector3(0, -0.62, 0), skin, 0.0],
+			[Vector3(0.05, 0.08, 0.06), Vector3(-side * 0.07, -0.6, -0.07), skin.darkened(0.08), 0.0],   # thumb
+			[Vector3(0.18, 0.05, 0.18), Vector3(0, -0.56, 0), ink, 0.0],                                  # fingerless glove
+		]]
 	var spec := {
-		"leg_l": [Vector3(0.3, 0.8, 0.32), Vector3(-0.17, 0.4, 0), StyleKit.color("jeans")],
-		"leg_r": [Vector3(0.3, 0.8, 0.32), Vector3(0.17, 0.4, 0), StyleKit.color("jeans")],
-		"torso": [Vector3(0.72, 0.72, 0.42), Vector3(0, 1.16, 0), StyleKit.color("hoodie")],
-		"arm_l": [Vector3(0.22, 0.66, 0.24), Vector3(-0.48, 1.16, 0), StyleKit.color("hoodie")],
-		"arm_r": [Vector3(0.22, 0.66, 0.24), Vector3(0.48, 1.16, 0), StyleKit.color("hoodie")],
-		"head": [Vector3(0.52, 0.5, 0.5), Vector3(0, 1.78, 0), StyleKit.color("skin")],
-		"beanie": [Vector3(0.56, 0.2, 0.54), Vector3(0, 2.1, 0), StyleKit.color("beanie")],
-		"visor": [Vector3(0.44, 0.1, 0.06), Vector3(0, 1.84, -0.26), StyleKit.color("ink")],
+		"leg_l": leg.call(-0.17),
+		"leg_r": leg.call(0.17),
+		"torso": [Vector3(0, 1.16, 0), [
+			[Vector3(0.72, 0.66, 0.42), Vector3(0, 0.03, 0), hoodie, 0.0],
+			[Vector3(0.74, 0.08, 0.44), Vector3(0, -0.32, 0), trim, 0.0],                # hem band
+			[Vector3(0.44, 0.16, 0.03), Vector3(0, -0.17, -0.22), trim, 0.0],            # kangaroo pocket
+			[Vector3(0.03, 0.2, 0.02), Vector3(-0.08, 0.2, -0.22), Color("f4efe6"), 0.0],   # drawstrings
+			[Vector3(0.03, 0.2, 0.02), Vector3(0.08, 0.2, -0.22), Color("f4efe6"), 0.0],
+			[Vector3(0.18, 0.12, 0.02), Vector3(-0.16, 0.12, -0.22), glow, 0.7],         # chest badge
+			[Vector3(0.52, 0.24, 0.18), Vector3(0, 0.36, 0.14), hoodie.darkened(0.12), 0.0],  # hood, down
+			[Vector3(0.52, 0.58, 0.2), Vector3(0, 0.0, 0.31), Color("2b2d42"), 0.0],     # backpack
+			[Vector3(0.36, 0.06, 0.02), Vector3(0, 0.08, 0.42), glow, 0.9],              # data strip
+			[Vector3(0.3, 0.16, 0.06), Vector3(0, -0.16, 0.42), Color("2b2d42").darkened(0.25), 0.0],
+			[Vector3(0.08, 0.06, 0.46), Vector3(-0.2, 0.31, 0.02), Color("1d1e2c"), 0.0],  # straps
+			[Vector3(0.08, 0.06, 0.46), Vector3(0.2, 0.31, 0.02), Color("1d1e2c"), 0.0],
+		]],
+		"arm_l": arm.call(-0.48),
+		"arm_r": arm.call(0.48),
+		"head": [Vector3(0, 1.78, 0), [
+			[Vector3(0.18, 0.1, 0.18), Vector3(0, -0.27, 0), skin, 0.0],                 # neck
+			[Vector3(0.5, 0.46, 0.46), Vector3(0, 0.0, 0), skin, 0.0],
+			[Vector3(0.04, 0.12, 0.1), Vector3(-0.26, 0.0, 0.02), skin.darkened(0.08), 0.0],   # ears
+			[Vector3(0.04, 0.12, 0.1), Vector3(0.26, 0.0, 0.02), skin.darkened(0.08), 0.0],
+			[Vector3(0.07, 0.1, 0.05), Vector3(0, -0.05, -0.25), skin.darkened(0.1), 0.0],     # nose
+			[Vector3(0.14, 0.03, 0.02), Vector3(0, -0.14, -0.235), Color("7a3b3b"), 0.0],      # mouth
+			[Vector3(0.52, 0.1, 0.05), Vector3(0, 0.15, 0.22), hair, 0.0],                     # hair at the back
+			[Vector3(0.06, 0.16, 0.2), Vector3(-0.26, 0.1, 0.08), hair, 0.0],                  # sideburns
+			[Vector3(0.06, 0.16, 0.2), Vector3(0.26, 0.1, 0.08), hair, 0.0],
+			[Vector3(0.16, 0.06, 0.03), Vector3(0.1, 0.19, -0.235), hair, 0.0],                # fringe
+		]],
+		"beanie": [Vector3(0, 2.1, 0), [
+			[Vector3(0.54, 0.2, 0.52), Vector3(0, 0.0, 0), beanie, 0.0],
+			[Vector3(0.56, 0.09, 0.54), Vector3(0, -0.1, 0), beanie.darkened(0.25), 0.0],    # band
+			[Vector3(0.1, 0.08, 0.02), Vector3(0.16, -0.1, -0.275), ink, 0.0],                # label
+			[Vector3(0.16, 0.06, 0.16), Vector3(0, 0.13, 0.04), beanie.lightened(0.15), 0.0], # top
+		]],
+		"visor": [Vector3(0, 1.84, -0.26), [
+			[Vector3(0.5, 0.05, 0.04), Vector3(0, 0.03, 0), ink, 0.0],                       # frame
+			[Vector3(0.17, 0.09, 0.03), Vector3(-0.11, -0.02, -0.01), glow, 0.6],            # lenses
+			[Vector3(0.17, 0.09, 0.03), Vector3(0.11, -0.02, -0.01), glow, 0.6],
+			[Vector3(0.04, 0.04, 0.2), Vector3(-0.25, 0.02, 0.1), ink, 0.0],                 # arms of the glasses
+			[Vector3(0.04, 0.04, 0.2), Vector3(0.25, 0.02, 0.1), ink, 0.0],
+		]],
 	}
 	for part_name: String in spec:
-		var s: Array = spec[part_name]
+		var entry: Array = spec[part_name]
 		var pivot := Node3D.new()
 		pivot.name = part_name
-		var size: Vector3 = s[0]
-		var pos: Vector3 = s[1]
-		var is_limb := part_name.begins_with("leg") or part_name.begins_with("arm")
-		# Limbs pivot from their top so they can swing.
-		if is_limb:
-			pivot.position = pos + Vector3.UP * size.y * 0.5
-		else:
-			pivot.position = pos
-		var mesh := StyleKit.box(size, s[2])
-		if is_limb:
-			mesh.position.y = -size.y * 0.5
-		pivot.add_child(mesh)
+		pivot.position = entry[0]
+		var b := StyleKit.Builder.new()
+		for v: Array in entry[1]:
+			b.box(Transform3D(Basis(), v[1]), v[0], v[2], v[3])
+		pivot.add_child(StyleKit.instance(b.commit()))
 		_visual.add_child(pivot)
 		_parts[part_name] = pivot
 
 	# Glowing phone in the right hand: the hacking tool.
 	var phone := StyleKit.box(Vector3(0.14, 0.24, 0.05), StyleKit.color("phone"), 0.8)
-	phone.position = Vector3(0, -0.66, -0.12)
+	phone.position = Vector3(0, -0.68, -0.13)
 	(_parts["arm_r"] as Node3D).add_child(phone)
 
 
@@ -465,7 +526,8 @@ func _animate(delta: float, speed: float) -> void:
 	(_parts["arm_l"] as Node3D).rotation.x = -swing * 0.8
 	var armed := aim_dir != Vector3.ZERO
 	# Gun arm points forward when aiming; otherwise holds the phone up.
-	var arm_target := -1.55 if armed else lerpf(-0.9, swing * 0.4, moving * 0.6)
+	# (Positive x rotation swings a hanging arm forward, towards -Z.)
+	var arm_target := 1.55 if armed else lerpf(0.9, swing * 0.4, moving * 0.6)
 	var arm_r := _parts["arm_r"] as Node3D
 	arm_r.rotation.x = lerpf(arm_r.rotation.x, arm_target, 1.0 - exp(-20.0 * delta))
 	# Crouch lowers the body; popping out of tall cover leans out at the edge.

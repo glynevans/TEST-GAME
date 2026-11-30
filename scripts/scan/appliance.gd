@@ -177,5 +177,5 @@ func _pay(session: Session, amount: int, why: String) -> void:
 
 
 func _scare(radius: float) -> void:
-	for ped in get_tree().get_nodes_in_group("pedestrians"):
+	for ped in get_tree().get_nodes_in_group("spookable"):
 		ped.panic_from(global_position, radius)

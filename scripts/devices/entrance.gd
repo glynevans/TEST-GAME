@@ -105,7 +105,7 @@ func on_hack(id: String) -> String:
 		"shutter_down":
 			building.shuttered = true
 			_refresh()
-			for ped in get_tree().get_nodes_in_group("pedestrians"):
+			for ped in get_tree().get_nodes_in_group("spookable"):
 				ped.panic_from(global_position, 6.0)
 			return "Shutter slammed down"
 	return ""

@@ -174,6 +174,11 @@ const ROOMS := {
 	"shop_bank": {"floor": T.CARPET, "wall": ["counter", "plant", "router"], "centre": []},
 	"shop_guitars": {"floor": T.FLOORBOARDS, "wall": ["guitar_wall", "guitar_wall", "amp", "till"], "centre": ["amp"]},
 	"shop_comics": {"floor": T.FLOORBOARDS, "wall": ["bookshelf", "bookshelf", "arcade", "till"], "centre": ["shelf"]},
+	"shop_restaurant": {"floor": T.CHECKER, "wall": ["bar", "fridge", "till"], "centre": ["cafe_table", "cafe_table", "cafe_table", "cafe_table"]},
+	"shop_grocer": {"floor": T.CHECKER, "wall": ["shelf", "shelf", "fridge", "till"], "centre": ["shelf"]},
+	"shop_barber": {"floor": T.CHECKER, "wall": ["till", "shelf", "speaker"], "centre": ["tattoo_chair", "tattoo_chair"]},
+	"shop_bets": {"floor": T.CARPET, "wall": ["counter", "arcade", "fruit_machine", "fruit_machine"], "centre": []},
+	"shop_cleaners": {"floor": T.CHECKER, "wall": ["rail", "rail", "counter"], "centre": []},
 	"shop_cowork": {"floor": T.CARPET, "wall": ["coffee_bar", "printer", "router"], "centre": ["office_desk", "office_desk"]},
 }
 
@@ -289,7 +294,7 @@ static func _plan(b: BuildingData, floor_i: int, hw: float, z0: float, z1: float
 			]
 		var back := "store"
 		match b.use:
-			"takeaway", "cafe", "pub":
+			"takeaway", "cafe", "pub", "restaurant":
 				back = "back_kitchen"
 			"bank", "cowork":
 				back = "back_office"
